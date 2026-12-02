@@ -1062,7 +1062,7 @@ export function StaffScreen() {
                 required
                 value={addPhone}
                 onChange={(e) => setAddPhone(e.target.value)}
-                placeholder="018XXXXXXXX"
+                placeholder="01XXXXXXXXX"
                 className="dm-input"
               />
             </div>

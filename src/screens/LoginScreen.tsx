@@ -100,7 +100,7 @@ export function LoginScreen() {
               spellCheck={false}
               enterKeyHint="next"
               required
-              placeholder="018XXXXXXXX"
+              placeholder="01XXXXXXXXX"
               value={phone}
               aria-invalid="false"
               data-error="login-phone-error"

@@ -260,7 +260,7 @@ async function main() {
     );
 
     const loginScreenText = await page.locator("body").innerText();
-    for (const forbidden of ["01806476652", "01806476653", "01806476654"]) {
+    for (const forbidden of ["01568304988"]) {
       assert(
         !loginScreenText.includes(forbidden),
         `Login screen must NOT display hardcoded credentials (${forbidden})`,
@@ -268,7 +268,7 @@ async function main() {
     }
 
     // Invalid login test
-    await telInput.fill("01806476652");
+    await telInput.fill("01568304988");
     await page.locator('input[autocomplete="current-password"]').fill("wrong");
     await page.locator('form button[type="submit"]').click();
     const alertBox = page.locator('[role="alert"]');
@@ -278,7 +278,7 @@ async function main() {
 
     // ─── 3b. Admin Flow ───
     console.log("Step 3b: Admin login & Desktop/Mobile route sweeps...");
-    await loginViaForm(page, "01806476652", "01806476652");
+    await loginViaForm(page, "01568304988", "01568304988");
     strictMode = true;
 
     const adminRoutes = [
@@ -531,9 +531,9 @@ async function main() {
     strictMode = false;
     await logoutViaSidebar(page);
 
-    // ─── 3c. Default Staff Flow (01806476653 / 01806476653) ───
-    console.log("Step 3c: Default Staff flow & strict isolation checks...");
-    await loginViaForm(page, "01806476653", "01806476653");
+    // ─── 3c. Staff Flow (test staff account) ───
+    console.log("Step 3c: Staff flow & strict isolation checks...");
+    await loginViaForm(page, "01711000111", "01711000111");
     strictMode = true;
 
     const staffDashText = await page.locator("main.dm-content").innerText();
@@ -731,7 +731,7 @@ async function main() {
 
     // ─── 3e. Admin Cross-Verification & Server Restart Persistence ───
     console.log("Step 3e: Admin cross-verification & server restart persistence...");
-    await loginViaForm(page, "01806476652", "01806476652");
+    await loginViaForm(page, "01568304988", "01568304988");
     strictMode = true;
 
     db = await readDbFile(dataDir);

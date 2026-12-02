@@ -9,13 +9,13 @@ import {
 import { computeStaffPerformance, normalizePhoneDigits } from "./handoverCalc";
 
 test("hidden-domain auth helpers normalize Bengali digits and never leak domain", () => {
-  assert.equal(phoneToAuthEmail("01806476652"), "01806476652@growdeshit.com");
-  assert.equal(phoneToAuthEmail("০১৮০৬৪৭৬৬৫৩"), "01806476653@growdeshit.com");
-  assert.equal(phoneToAuthEmail("+8801806476654"), "01806476654@growdeshit.com");
-  assert.equal(normalizePasswordInput("০১৮০৬৪৭৬৬৫২"), "01806476652");
+  assert.equal(phoneToAuthEmail("01568304988"), "01568304988@growdeshit.com");
+  assert.equal(phoneToAuthEmail("০১৫৬৮৩০৪৯৮৮"), "01568304988@growdeshit.com");
+  assert.equal(phoneToAuthEmail("+8801568304988"), "01568304988@growdeshit.com");
+  assert.equal(normalizePasswordInput("০১৫৬৮৩০৪৯৮৮"), "01568304988");
   assert.equal(
-    stripInternalDomain("Error for 01806476652@growdeshit.com"),
-    "Error for 01806476652",
+    stripInternalDomain("Error for 01568304988@growdeshit.com"),
+    "Error for 01568304988",
   );
   const errMsg = mapFirebaseAuthError({ code: "auth/invalid-credential" });
   assert.equal(errMsg.includes("@"), false);
@@ -24,9 +24,9 @@ test("hidden-domain auth helpers normalize Bengali digits and never leak domain"
 });
 
 test("phone number normalizes Bengali digits and +880 prefix", () => {
-  assert.equal(normalizePhoneDigits("০১৮০৬৪৭৬৬৫২"), "01806476652");
-  assert.equal(normalizePhoneDigits("+8801806476653"), "01806476653");
-  assert.equal(normalizePhoneDigits(" 01806-476-654 "), "01806476654");
+  assert.equal(normalizePhoneDigits("০১৫৬৮৩০৪৯৮৮"), "01568304988");
+  assert.equal(normalizePhoneDigits("+8801711000111"), "01711000111");
+  assert.equal(normalizePhoneDigits(" 01711-000-222 "), "01711000222");
 });
 
 test("computeStaffPerformance excludes unpaid/due amounts from cashInHand", () => {
@@ -34,7 +34,7 @@ test("computeStaffPerformance excludes unpaid/due amounts from cashInHand", () =
     {
       id: "usr-staff-1",
       name: "মো. রাশেদুল ইসলাম",
-      phone: "01806476653",
+      phone: "01711000111",
       role: "staff" as const,
       active: true,
       createdAt: "2026-01-01T00:00:00.000Z",
@@ -42,7 +42,7 @@ test("computeStaffPerformance excludes unpaid/due amounts from cashInHand", () =
     {
       id: "usr-staff-2",
       name: "মো. কামরুল হাসান",
-      phone: "01806476654",
+      phone: "01711000222",
       role: "staff" as const,
       active: true,
       createdAt: "2026-01-01T00:00:00.000Z",

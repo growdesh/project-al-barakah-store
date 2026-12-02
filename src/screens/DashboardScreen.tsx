@@ -1015,87 +1015,93 @@ export function DashboardScreen() {
           </div>
 
           <div className="dm-stack-sm">
-            {adminStats.rankedStaff.map((member, index) => {
-              const pct = Math.min(
-                100,
-                Math.round((member.totalSales / adminStats.topStaffSales) * 100),
-              );
-              return (
-                <button
-                  key={member.id}
-                  type="button"
-                  onClick={() => navigate("/staff")}
-                  className="dm-check-row"
-                  style={{ display: "grid", gap: 8 }}
-                >
-                  <span
-                    style={{
-                      display: "flex",
-                      alignItems: "center",
-                      justifyContent: "space-between",
-                      gap: 10,
-                    }}
+            {adminStats.rankedStaff.length === 0 ? (
+              <div className="dm-empty-inline">
+                এখনো কোনো স্টাফ যোগ করা হয়নি
+              </div>
+            ) : (
+              adminStats.rankedStaff.map((member, index) => {
+                const pct = Math.min(
+                  100,
+                  Math.round((member.totalSales / adminStats.topStaffSales) * 100),
+                );
+                return (
+                  <button
+                    key={member.id}
+                    type="button"
+                    onClick={() => navigate("/staff")}
+                    className="dm-check-row"
+                    style={{ display: "grid", gap: 8 }}
                   >
                     <span
                       style={{
                         display: "flex",
                         alignItems: "center",
-                        gap: 8,
-                        minWidth: 0,
-                        flex: 1,
+                        justifyContent: "space-between",
+                        gap: 10,
                       }}
                     >
-                      <span className="dm-rank-num">
-                        {toBn(index + 1)}.
-                      </span>
                       <span
                         style={{
-                          overflow: "hidden",
-                          textOverflow: "ellipsis",
-                          whiteSpace: "nowrap",
+                          display: "flex",
+                          alignItems: "center",
+                          gap: 8,
+                          minWidth: 0,
+                          flex: 1,
                         }}
                       >
-                        {member.name}
-                      </span>
-                      {member.role === "admin" && (
-                        <span className="dm-meta-tag">অ্যাডমিন</span>
-                      )}
-                      {!member.active && (
-                        <span className="dm-badge dm-badge-rose">
-                          নিষ্ক্রিয়
+                        <span className="dm-rank-num">
+                          {toBn(index + 1)}.
                         </span>
-                      )}
-                    </span>
-                    <span
-                      className="dm-num"
-                      style={{
-                        textAlign: "right",
-                        whiteSpace: "nowrap",
-                        fontSize: 12.5,
-                        flexShrink: 0,
-                      }}
-                    >
-                      <strong>{formatMoneyBn(member.totalSales)}</strong>
+                        <span
+                          style={{
+                            overflow: "hidden",
+                            textOverflow: "ellipsis",
+                            whiteSpace: "nowrap",
+                          }}
+                        >
+                          {member.name}
+                        </span>
+                        {member.role === "admin" && (
+                          <span className="dm-meta-tag">অ্যাডমিন</span>
+                        )}
+                        {!member.active && (
+                          <span className="dm-badge dm-badge-rose">
+                            নিষ্ক্রিয়
+                          </span>
+                        )}
+                      </span>
                       <span
-                        className="dm-text-emerald"
-                        style={{ display: "block", fontSize: 11.5 }}
+                        className="dm-num"
+                        style={{
+                          textAlign: "right",
+                          whiteSpace: "nowrap",
+                          fontSize: 12.5,
+                          flexShrink: 0,
+                        }}
                       >
-                        {member.role === "staff"
-                          ? `হাতে আছে ${formatMoneyBn(member.cashInHand)}`
-                          : `নগদ ${formatMoneyBn(member.totalCashReceived)}`}
+                        <strong>{formatMoneyBn(member.totalSales)}</strong>
+                        <span
+                          className="dm-text-emerald"
+                          style={{ display: "block", fontSize: 11.5 }}
+                        >
+                          {member.role === "staff"
+                            ? `হাতে আছে ${formatMoneyBn(member.cashInHand)}`
+                            : `নগদ ${formatMoneyBn(member.totalCashReceived)}`}
+                        </span>
                       </span>
                     </span>
-                  </span>
 
-                  <span className="dm-progress-track" aria-hidden="true">
-                    <span
-                      className="dm-progress-fill"
-                      style={{ display: "block", width: `${pct}%` }}
-                    />
-                  </span>
-                </button>
-              );
-            })}
+                    <span className="dm-progress-track" aria-hidden="true">
+                      <span
+                        className="dm-progress-fill"
+                        style={{ display: "block", width: `${pct}%` }}
+                      />
+                    </span>
+                  </button>
+                );
+              })
+            )}
           </div>
 
           {(adminStats.lowStockCount > 0 || adminStats.dueCustomerCount > 0) && (

@@ -123,7 +123,7 @@ const DEFAULT_STORE: StoreProfile = {
   name: "আল-বারাকাহ স্টোর",
   subtitle: "পাইকারি ব্যবসা ব্যবস্থাপনা",
   address: "চকবাজার, ঢাকা",
-  phone: "01806476652",
+  phone: "01568304988",
   ownerName: "আল-বারাকাহ অ্যাডমিন",
   initials: "AB",
 };
@@ -152,25 +152,11 @@ export interface DefaultAccountSpec {
 
 export const DEFAULT_ACCOUNTS: readonly DefaultAccountSpec[] = [
   {
-    phone: "01806476652",
-    defaultPassword: "01806476652",
+    phone: "01568304988",
+    defaultPassword: "01568304988",
     name: "আল-বারাকাহ অ্যাডমিন",
     role: "admin",
     note: "স্বত্বাধিকারী ও মূল অ্যাডমিন",
-  },
-  {
-    phone: "01806476653",
-    defaultPassword: "01806476653",
-    name: "মো. রাশেদুল ইসলাম",
-    role: "staff",
-    note: "পাইকারি বিক্রয় প্রতিনিধি",
-  },
-  {
-    phone: "01806476654",
-    defaultPassword: "01806476654",
-    name: "মো. কামরুল হাসান",
-    role: "staff",
-    note: "কাউন্টার ও কালেকশন স্টাফ",
   },
 ] as const;
 
@@ -2446,9 +2432,14 @@ export const firestoreStore = {
   async exportBackupJson(userId: string | null): Promise<string> {
     const user = await getCurrentUserOrThrow(userId);
     requireAdmin(user);
-    const raw = await fetchRawState(user);
+    const [raw, staffCashSnap] = await Promise.all([
+      fetchRawState(user),
+      getDocs(collection(db, "staffCash")),
+    ]);
+    const staffCash = staffCashSnap.docs.map((d) => d.data() as StaffCashState);
     const exportPayload = {
       exportedAt: new Date().toISOString(),
+      meta: raw.meta,
       store: raw.meta.store,
       settings: raw.meta.settings,
       openingCash: raw.meta.openingCash,
@@ -2461,6 +2452,7 @@ export const firestoreStore = {
       collections: sortByDateDesc(raw.collections),
       ledger: sortByDateDesc(raw.ledger),
       handovers: sortByDateDesc(raw.handovers),
+      staffCash,
     };
     return JSON.stringify(exportPayload, null, 2);
   },
