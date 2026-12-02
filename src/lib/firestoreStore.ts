@@ -1,15 +1,23 @@
 import {
+  createUserWithEmailAndPassword,
+  deleteUser,
+  EmailAuthProvider,
+  onAuthStateChanged,
+  reauthenticateWithCredential,
+  signInWithEmailAndPassword,
+  signOut,
+  updatePassword,
+} from "firebase/auth";
+import {
   collection,
   deleteDoc,
   doc,
   getDoc,
   getDocs,
-  limit,
   onSnapshot,
   query,
   runTransaction,
   setDoc,
-  updateDoc,
   where,
   writeBatch,
   type Unsubscribe,
@@ -32,9 +40,16 @@ import type {
   Supplier,
   UserRole,
 } from "../types";
-import { hashPassword, verifyPassword } from "./crypto";
 import {
+  mapFirebaseAuthError,
+  normalizePasswordInput,
+  phoneToAuthEmail,
+  stripInternalDomain,
+} from "./authHelpers";
+import {
+  auth,
   db,
+  getSecondaryStaffAuth,
   handleFirestoreError,
   isOfflineOrNetworkError,
   OperationType,
@@ -48,7 +63,7 @@ export class StoreError extends Error {
   readonly status: number;
 
   constructor(status: number, message: string) {
-    super(message);
+    super(stripInternalDomain(message));
     this.name = "StoreError";
     this.status = status;
   }
@@ -56,10 +71,10 @@ export class StoreError extends Error {
 
 export interface StoredUserRecord {
   id: string;
+  uid: string;
   name: string;
   phone: string;
   role: UserRole;
-  passwordHash: string;
   active: boolean;
   note?: string;
   createdAt: string;
@@ -125,30 +140,52 @@ const DEFAULT_META: StoredMetaDoc = {
   openingCash: 0,
 };
 
-const SESSION_UID_KEY = "ab_session_uid_v1";
+const LEGACY_SESSION_UID_KEY = "ab_session_uid_v1";
 
-export function getStoredUserId(): string | null {
-  if (typeof window === "undefined") return null;
-  try {
-    return window.localStorage.getItem(SESSION_UID_KEY);
-  } catch {
-    return null;
-  }
+export interface DefaultAccountSpec {
+  phone: string;
+  defaultPassword: string;
+  name: string;
+  role: UserRole;
+  note: string;
 }
 
-export function setStoredUserId(userId: string): void {
-  if (typeof window === "undefined") return;
-  try {
-    window.localStorage.setItem(SESSION_UID_KEY, userId);
-  } catch {
-    // Ignore storage errors
-  }
+export const DEFAULT_ACCOUNTS: readonly DefaultAccountSpec[] = [
+  {
+    phone: "01806476652",
+    defaultPassword: "01806476652",
+    name: "আল-বারাকাহ অ্যাডমিন",
+    role: "admin",
+    note: "স্বত্বাধিকারী ও মূল অ্যাডমিন",
+  },
+  {
+    phone: "01806476653",
+    defaultPassword: "01806476653",
+    name: "মো. রাশেদুল ইসলাম",
+    role: "staff",
+    note: "পাইকারি বিক্রয় প্রতিনিধি",
+  },
+  {
+    phone: "01806476654",
+    defaultPassword: "01806476654",
+    name: "মো. কামরুল হাসান",
+    role: "staff",
+    note: "কাউন্টার ও কালেকশন স্টাফ",
+  },
+] as const;
+
+export function getStoredUserId(): string | null {
+  return auth.currentUser?.uid ?? null;
+}
+
+export function setStoredUserId(_userId: string): void {
+  // Firebase Auth manages session persistence natively.
 }
 
 export function clearStoredUserId(): void {
   if (typeof window === "undefined") return;
   try {
-    window.localStorage.removeItem(SESSION_UID_KEY);
+    window.localStorage.removeItem(LEGACY_SESSION_UID_KEY);
   } catch {
     // Ignore storage errors
   }
@@ -314,108 +351,31 @@ function handleStoreFirestoreError(
   handleFirestoreError(error, operationType, path);
 }
 
-let seedPromise: Promise<void> | null = null;
-
-export function ensureInitialSeed(): Promise<void> {
-  if (seedPromise) return seedPromise;
-  seedPromise = (async () => {
-    let usersSnap;
-    let metaSnap;
-    try {
-      [usersSnap, metaSnap] = await Promise.all([
-        getDocs(query(collection(db, "users"), limit(1))),
-        getDoc(doc(db, "meta", "store")),
-      ]);
-    } catch (error) {
-      seedPromise = null;
-      handleStoreFirestoreError(error, OperationType.GET, "users");
-    }
-
-    const needsUsers = usersSnap.empty;
-    const needsMeta = !metaSnap.exists();
-    if (!needsUsers && !needsMeta) return;
-
-    try {
-      const batch = writeBatch(db);
-      const nowIso = new Date().toISOString();
-
-      if (needsMeta) {
-        batch.set(doc(db, "meta", "store"), {
-          store: DEFAULT_STORE,
-          settings: DEFAULT_SETTINGS,
-          openingCash: 0,
-          updatedAt: nowIso,
-        });
-      }
-
-      if (needsUsers) {
-        const [adminHash, staff1Hash, staff2Hash] = await Promise.all([
-          hashPassword("01806476652", "seedadmin01806476652"),
-          hashPassword("01806476653", "seedstaff101806476653"),
-          hashPassword("01806476654", "seedstaff201806476654"),
-        ]);
-
-        const seedUsers: StoredUserRecord[] = [
-          {
-            id: "usr-admin",
-            name: "আল-বারাকাহ অ্যাডমিন",
-            phone: "01806476652",
-            role: "admin",
-            passwordHash: adminHash,
-            active: true,
-            note: "স্বত্বাধিকারী ও মূল অ্যাডমিন",
-            createdAt: nowIso,
-          },
-          {
-            id: "usr-staff-1",
-            name: "মো. রাশেদুল ইসলাম",
-            phone: "01806476653",
-            role: "staff",
-            passwordHash: staff1Hash,
-            active: true,
-            note: "পাইকারি বিক্রয় প্রতিনিধি",
-            createdAt: nowIso,
-          },
-          {
-            id: "usr-staff-2",
-            name: "মো. কামরুল হাসান",
-            phone: "01806476654",
-            role: "staff",
-            passwordHash: staff2Hash,
-            active: true,
-            note: "কাউন্টার ও কালেকশন স্টাফ",
-            createdAt: nowIso,
-          },
-        ];
-
-        for (const u of seedUsers) {
-          batch.set(doc(db, "users", u.id), u);
-        }
-      }
-
-      await batch.commit();
-    } catch (error) {
-      seedPromise = null;
-      handleStoreFirestoreError(error, OperationType.WRITE, "users");
-    }
-  })();
-  return seedPromise;
+function resolveActiveUid(userId: string | null): string {
+  const uid = auth.currentUser?.uid ?? userId;
+  if (!uid || (auth.currentUser && userId && auth.currentUser.uid !== userId)) {
+    throw new StoreError(401, "লগইন করা প্রয়োজন");
+  }
+  return uid;
 }
 
 async function getCurrentUserOrThrow(userId: string | null): Promise<StoredUserRecord> {
-  if (!userId) {
-    throw new StoreError(401, "লগইন করা প্রয়োজন");
-  }
+  const uid = resolveActiveUid(userId);
   let snap;
   try {
-    snap = await getDoc(doc(db, "users", userId));
+    snap = await getDoc(doc(db, "users", uid));
   } catch (error) {
-    handleStoreFirestoreError(error, OperationType.GET, `users/${userId}`);
+    handleStoreFirestoreError(error, OperationType.GET, `users/${uid}`);
   }
   if (!snap.exists()) {
     throw new StoreError(401, "সেশন মেয়াদ শেষ হয়েছে, আবার লগইন করুন");
   }
-  const user = snap.data() as StoredUserRecord;
+  const raw = snap.data() as StoredUserRecord;
+  const user: StoredUserRecord = {
+    ...raw,
+    id: raw.id || uid,
+    uid: raw.uid || uid,
+  };
   if (!user.active) {
     throw new StoreError(
       403,
@@ -431,46 +391,90 @@ function requireAdmin(user: StoredUserRecord): void {
   }
 }
 
-async function fetchRawState(isAdmin: boolean): Promise<RawSnapshotState> {
+async function fetchRawState(user: StoredUserRecord): Promise<RawSnapshotState> {
+  const isAdmin = user.role === "admin";
   try {
+    if (isAdmin) {
+      const [
+        metaSnap,
+        usersSnap,
+        productsSnap,
+        customersSnap,
+        suppliersSnap,
+        invoicesSnap,
+        purchasesSnap,
+        collectionsSnap,
+        ledgerSnap,
+        handoversSnap,
+      ] = await Promise.all([
+        getDoc(doc(db, "meta", "store")),
+        getDocs(collection(db, "users")),
+        getDocs(collection(db, "products")),
+        getDocs(collection(db, "customers")),
+        getDocs(collection(db, "suppliers")),
+        getDocs(collection(db, "invoices")),
+        getDocs(collection(db, "purchases")),
+        getDocs(collection(db, "collections")),
+        getDocs(collection(db, "ledger")),
+        getDocs(collection(db, "handovers")),
+      ]);
+
+      return {
+        meta: metaSnap.exists()
+          ? (metaSnap.data() as StoredMetaDoc)
+          : DEFAULT_META,
+        users: usersSnap.docs.map((d) => {
+          const rec = d.data() as StoredUserRecord;
+          return { ...rec, id: rec.id || d.id, uid: rec.uid || d.id };
+        }),
+        products: productsSnap.docs.map((d) => d.data() as StoredProduct),
+        customers: customersSnap.docs.map((d) => d.data() as Customer),
+        suppliers: suppliersSnap.docs.map((d) => d.data() as Supplier),
+        invoices: invoicesSnap.docs.map((d) => d.data() as StoredSaleInvoice),
+        purchases: purchasesSnap.docs.map((d) => d.data() as PurchaseInvoice),
+        collections: collectionsSnap.docs.map((d) => d.data() as DueCollection),
+        ledger: ledgerSnap.docs.map((d) => d.data() as CashLedgerEntry),
+        handovers: handoversSnap.docs.map((d) => d.data() as StaffHandover),
+      };
+    }
+
+    // Staff: strictly scoped queries (protects Spark reads & obeys least-privilege rules)
     const [
       metaSnap,
-      usersSnap,
       productsSnap,
       customersSnap,
       invoicesSnap,
       collectionsSnap,
       ledgerSnap,
       handoversSnap,
-      suppliersSnap,
-      purchasesSnap,
     ] = await Promise.all([
       getDoc(doc(db, "meta", "store")),
-      getDocs(collection(db, "users")),
       getDocs(collection(db, "products")),
       getDocs(collection(db, "customers")),
-      getDocs(collection(db, "invoices")),
-      getDocs(collection(db, "collections")),
-      getDocs(collection(db, "ledger")),
-      getDocs(collection(db, "handovers")),
-      isAdmin ? getDocs(collection(db, "suppliers")) : Promise.resolve(null),
-      isAdmin ? getDocs(collection(db, "purchases")) : Promise.resolve(null),
+      getDocs(
+        query(collection(db, "invoices"), where("staffId", "==", user.id)),
+      ),
+      getDocs(
+        query(collection(db, "collections"), where("staffId", "==", user.id)),
+      ),
+      getDocs(
+        query(collection(db, "ledger"), where("staffId", "==", user.id)),
+      ),
+      getDocs(
+        query(collection(db, "handovers"), where("staffId", "==", user.id)),
+      ),
     ]);
 
     return {
       meta: metaSnap.exists()
         ? (metaSnap.data() as StoredMetaDoc)
         : DEFAULT_META,
-      users: usersSnap.docs.map((d) => d.data() as StoredUserRecord),
+      users: [user],
       products: productsSnap.docs.map((d) => d.data() as StoredProduct),
       customers: customersSnap.docs.map((d) => d.data() as Customer),
-      suppliers: suppliersSnap
-        ? suppliersSnap.docs.map((d) => d.data() as Supplier)
-        : [],
+      suppliers: [],
       invoices: invoicesSnap.docs.map((d) => d.data() as StoredSaleInvoice),
-      purchases: purchasesSnap
-        ? purchasesSnap.docs.map((d) => d.data() as PurchaseInvoice)
-        : [],
+      purchases: [],
       collections: collectionsSnap.docs.map((d) => d.data() as DueCollection),
       ledger: ledgerSnap.docs.map((d) => d.data() as CashLedgerEntry),
       handovers: handoversSnap.docs.map((d) => d.data() as StaffHandover),
@@ -492,139 +496,209 @@ function wrapFirestoreFailure(error: unknown): never {
 }
 
 export const firestoreStore = {
+  onAuthChange(callback: (uid: string | null) => void): Unsubscribe {
+    return onAuthStateChanged(auth, (fbUser) => {
+      callback(fbUser ? fbUser.uid : null);
+    });
+  },
+
   async login(
     phoneInput: string,
     passwordInput: string,
   ): Promise<{ token: string; user: AuthUser }> {
-    await ensureInitialSeed();
     const phone = normalizePhoneDigits(phoneInput);
-    const rawPassword =
-      typeof passwordInput === "string"
-        ? passwordInput
-        : String(passwordInput ?? "");
+    const password = normalizePasswordInput(passwordInput);
 
-    if (!phone || !rawPassword) {
+    if (!phone || !password) {
       throw new StoreError(400, "মোবাইল নম্বর এবং পাসওয়ার্ড দিন");
     }
 
-    let snap;
-    try {
-      snap = await getDocs(
-        query(collection(db, "users"), where("phone", "==", phone)),
-      );
-    } catch (error) {
-      handleStoreFirestoreError(error, OperationType.LIST, "users");
-    }
+    const email = phoneToAuthEmail(phone);
+    let uid: string;
 
-    let matched: StoredUserRecord | null = null;
-    if (!snap.empty) {
-      matched = snap.docs[0].data() as StoredUserRecord;
-    } else {
-      // Fallback scan in case existing user phone has formatting characters
-      try {
-        const allUsers = await getDocs(collection(db, "users"));
-        for (const d of allUsers.docs) {
-          const rec = d.data() as StoredUserRecord;
-          if (normalizePhoneDigits(rec.phone) === phone) {
-            matched = rec;
-            break;
+    try {
+      const cred = await signInWithEmailAndPassword(auth, email, password);
+      uid = cred.user.uid;
+    } catch (error) {
+      const code =
+        error &&
+        typeof error === "object" &&
+        "code" in error &&
+        typeof (error as { code?: unknown }).code === "string"
+          ? (error as { code: string }).code.toLowerCase()
+          : "";
+
+      // Idempotent first-run fallback if one of the 3 default accounts hasn't been created in Auth yet
+      const defaultSpec = DEFAULT_ACCOUNTS.find(
+        (acc) => acc.phone === phone && acc.defaultPassword === password,
+      );
+      if (
+        defaultSpec &&
+        (code === "auth/user-not-found" ||
+          code === "auth/invalid-credential" ||
+          code === "auth/invalid-login-credentials")
+      ) {
+        try {
+          const created = await createUserWithEmailAndPassword(
+            auth,
+            email,
+            password,
+          );
+          uid = created.user.uid;
+        } catch (createErr) {
+          const createCode =
+            createErr &&
+            typeof createErr === "object" &&
+            "code" in createErr &&
+            typeof (createErr as { code?: unknown }).code === "string"
+              ? (createErr as { code: string }).code.toLowerCase()
+              : "";
+          if (createCode === "auth/email-already-in-use") {
+            throw new StoreError(401, "মোবাইল নম্বর অথবা পাসওয়ার্ড সঠিক নয়");
           }
+          throw new StoreError(401, mapFirebaseAuthError(createErr));
         }
-      } catch (error) {
-        handleStoreFirestoreError(error, OperationType.LIST, "users");
+      } else {
+        throw new StoreError(
+          code === "auth/network-request-failed" ? 503 : 401,
+          mapFirebaseAuthError(error),
+        );
       }
     }
 
-    if (!matched) {
-      throw new StoreError(401, "মোবাইল নম্বর অথবা পাসওয়ার্ড সঠিক নয়");
+    clearStoredUserId();
+
+    let profileSnap;
+    try {
+      profileSnap = await getDoc(doc(db, "users", uid));
+    } catch (error) {
+      await signOut(auth).catch(() => {});
+      handleStoreFirestoreError(error, OperationType.GET, `users/${uid}`);
     }
 
-    const ok = await verifyPassword(rawPassword, matched.passwordHash);
-    if (!ok) {
-      throw new StoreError(401, "মোবাইল নম্বর অথবা পাসওয়ার্ড সঠিক নয়");
+    let profile: StoredUserRecord;
+    if (profileSnap.exists()) {
+      const raw = profileSnap.data() as StoredUserRecord;
+      profile = { ...raw, id: raw.id || uid, uid: raw.uid || uid };
+    } else {
+      const defaultSpec = DEFAULT_ACCOUNTS.find((acc) => acc.phone === phone);
+      if (!defaultSpec) {
+        await signOut(auth).catch(() => {});
+        throw new StoreError(
+          403,
+          "আপনার অ্যাকাউন্ট প্রোফাইল পাওয়া যায়নি। অ্যাডমিনের সাথে যোগাযোগ করুন।",
+        );
+      }
+      const nowIso = new Date().toISOString();
+      profile = {
+        id: uid,
+        uid,
+        name: defaultSpec.name,
+        phone: defaultSpec.phone,
+        role: defaultSpec.role,
+        active: true,
+        note: defaultSpec.note,
+        createdAt: nowIso,
+      };
+      try {
+        await setDoc(doc(db, "users", uid), profile);
+        if (defaultSpec.role === "admin") {
+          const metaSnap = await getDoc(doc(db, "meta", "store"));
+          if (!metaSnap.exists()) {
+            await setDoc(doc(db, "meta", "store"), {
+              store: DEFAULT_STORE,
+              settings: DEFAULT_SETTINGS,
+              openingCash: 0,
+              updatedAt: nowIso,
+            });
+          }
+        }
+      } catch (error) {
+        await signOut(auth).catch(() => {});
+        handleStoreFirestoreError(error, OperationType.CREATE, `users/${uid}`);
+      }
     }
 
-    if (!matched.active) {
+    if (!profile.active) {
+      await signOut(auth).catch(() => {});
       throw new StoreError(
         403,
         "এই অ্যাকাউন্টটি নিষ্ক্রিয় করা হয়েছে। অ্যাডমিনের সাথে যোগাযোগ করুন।",
       );
     }
 
-    setStoredUserId(matched.id);
-    return { token: matched.id, user: sanitizeUser(matched) };
+    return { token: uid, user: sanitizeUser(profile) };
   },
 
   async logout(): Promise<{ ok: boolean }> {
     clearStoredUserId();
+    await signOut(auth);
     return { ok: true };
   },
 
   async me(userId: string | null): Promise<{ user: AuthUser }> {
-    await ensureInitialSeed();
     const user = await getCurrentUserOrThrow(userId);
     return { user: sanitizeUser(user) };
   },
 
   async bootstrap(userId: string | null): Promise<BootstrapPayload> {
-    await ensureInitialSeed();
     const user = await getCurrentUserOrThrow(userId);
-    const raw = await fetchRawState(user.role === "admin");
+    const raw = await fetchRawState(user);
     return buildBootstrapPayload(raw, user);
   },
 
+  /**
+   * Spark-safe live synchronization:
+   * - Fetches full role-scoped state on demand via bootstrap()
+   * - Attaches only lightweight watchers:
+   *   1) users/{uid} (1 doc) -> immediate deactivation/profile sync
+   *   2) staffCash/{uid} (staff) or staffCash (admin) -> live handover/cash balance sync
+   * Avoids 10 full-collection realtime listeners to protect Spark free-tier read quotas.
+   */
   subscribeToAppData(
     userId: string,
     onData: (payload: BootstrapPayload) => void,
     onAuthInvalid: (reason?: string) => void,
     onError?: (err: Error) => void,
   ): Unsubscribe {
-    const state: RawSnapshotState = {
-      meta: DEFAULT_META,
-      users: [],
-      products: [],
-      customers: [],
-      suppliers: [],
-      invoices: [],
-      purchases: [],
-      collections: [],
-      ledger: [],
-      handovers: [],
+    let disposed = false;
+    let cashUnsub: Unsubscribe | null = null;
+    let cashWatcherRole: UserRole | null = null;
+    let refreshTimer: ReturnType<typeof setTimeout> | null = null;
+    let initialLoaded = false;
+
+    const triggerBootstrap = async () => {
+      if (disposed) return;
+      try {
+        const payload = await firestoreStore.bootstrap(userId);
+        if (disposed) return;
+        initialLoaded = true;
+        onData(payload);
+      } catch (err) {
+        if (disposed) return;
+        if (err instanceof StoreError && (err.status === 401 || err.status === 403)) {
+          onAuthInvalid(err.message);
+          return;
+        }
+        onError?.(
+          err instanceof Error
+            ? err
+            : new Error("সার্ভারের সাথে সংযোগে সমস্যা হয়েছে"),
+        );
+      }
     };
 
-    const readyKeys = new Set<string>();
-    const requiredKeys = [
-      "meta",
-      "users",
-      "products",
-      "customers",
-      "suppliers",
-      "invoices",
-      "purchases",
-      "collections",
-      "ledger",
-      "handovers",
-    ];
-    let disposed = false;
-
-    const emitIfReady = () => {
+    const scheduleRefresh = () => {
       if (disposed) return;
-      for (const k of requiredKeys) {
-        if (!readyKeys.has(k)) return;
-      }
-      const currentUser = state.users.find((u) => u.id === userId);
-      if (!currentUser) {
-        onAuthInvalid("ব্যবহারকারী খুঁজে পাওয়া যায়নি, আবার লগইন করুন");
-        return;
-      }
-      if (!currentUser.active) {
-        onAuthInvalid("আপনার অ্যাকাউন্টটি নিষ্ক্রিয় করা হয়েছে।");
-        return;
-      }
-      onData(buildBootstrapPayload(state, currentUser));
+      if (refreshTimer) clearTimeout(refreshTimer);
+      refreshTimer = setTimeout(() => {
+        refreshTimer = null;
+        void triggerBootstrap();
+      }, 250);
     };
 
     const handleSnapError = (path: string) => (error: unknown) => {
+      if (disposed) return;
       if (isOfflineOrNetworkError(error)) {
         onError?.(
           new Error(
@@ -642,72 +716,70 @@ export const firestoreStore = {
       }
     };
 
-    const unsubs: Unsubscribe[] = [];
+    const attachCashWatcher = (role: UserRole) => {
+      if (cashWatcherRole === role) return;
+      if (cashUnsub) {
+        cashUnsub();
+        cashUnsub = null;
+      }
+      cashWatcherRole = role;
+      let firstCashEvent = true;
 
-    unsubs.push(
-      onSnapshot(
-        doc(db, "meta", "store"),
-        (snap) => {
-          state.meta = snap.exists()
-            ? (snap.data() as StoredMetaDoc)
-            : DEFAULT_META;
-          readyKeys.add("meta");
-          emitIfReady();
-        },
-        handleSnapError("meta/store"),
-      ),
-    );
-
-    const watchCollection = <T>(
-      colName: string,
-      apply: (rows: T[]) => void,
-    ) => {
-      unsubs.push(
-        onSnapshot(
-          collection(db, colName),
-          (snap) => {
-            apply(snap.docs.map((d) => d.data() as T));
-            readyKeys.add(colName);
-            emitIfReady();
+      if (role === "admin") {
+        cashUnsub = onSnapshot(
+          collection(db, "staffCash"),
+          () => {
+            if (firstCashEvent) {
+              firstCashEvent = false;
+              return;
+            }
+            scheduleRefresh();
           },
-          handleSnapError(colName),
-        ),
-      );
+          handleSnapError("staffCash"),
+        );
+      } else {
+        cashUnsub = onSnapshot(
+          doc(db, "staffCash", userId),
+          () => {
+            if (firstCashEvent) {
+              firstCashEvent = false;
+              return;
+            }
+            scheduleRefresh();
+          },
+          handleSnapError(`staffCash/${userId}`),
+        );
+      }
     };
 
-    watchCollection<StoredUserRecord>("users", (rows) => {
-      state.users = rows;
-    });
-    watchCollection<StoredProduct>("products", (rows) => {
-      state.products = rows;
-    });
-    watchCollection<Customer>("customers", (rows) => {
-      state.customers = rows;
-    });
-    watchCollection<Supplier>("suppliers", (rows) => {
-      state.suppliers = rows;
-    });
-    watchCollection<StoredSaleInvoice>("invoices", (rows) => {
-      state.invoices = rows;
-    });
-    watchCollection<PurchaseInvoice>("purchases", (rows) => {
-      state.purchases = rows;
-    });
-    watchCollection<DueCollection>("collections", (rows) => {
-      state.collections = rows;
-    });
-    watchCollection<CashLedgerEntry>("ledger", (rows) => {
-      state.ledger = rows;
-    });
-    watchCollection<StaffHandover>("handovers", (rows) => {
-      state.handovers = rows;
-    });
+    const userUnsub = onSnapshot(
+      doc(db, "users", userId),
+      (snap) => {
+        if (disposed) return;
+        if (!snap.exists()) {
+          onAuthInvalid("ব্যবহারকারী খুঁজে পাওয়া যায়নি, আবার লগইন করুন");
+          return;
+        }
+        const profile = snap.data() as StoredUserRecord;
+        if (!profile.active) {
+          onAuthInvalid("আপনার অ্যাকাউন্টটি নিষ্ক্রিয় করা হয়েছে।");
+          return;
+        }
+        attachCashWatcher(profile.role);
+        if (!initialLoaded) {
+          void triggerBootstrap();
+        } else {
+          scheduleRefresh();
+        }
+      },
+      handleSnapError(`users/${userId}`),
+    );
 
     return () => {
       disposed = true;
-      for (const unsub of unsubs) {
-        unsub();
-      }
+      if (refreshTimer) clearTimeout(refreshTimer);
+      userUnsub();
+      if (cashUnsub) cashUnsub();
     };
   },
 
@@ -741,7 +813,11 @@ export const firestoreStore = {
       throw new StoreError(400, "নগদ জমার পরিমাণ সঠিক নয়");
     }
 
-    const existingInvoicesSnap = await getDocs(collection(db, "invoices"));
+    const existingInvoicesSnap = await getDocs(
+      user.role === "admin"
+        ? collection(db, "invoices")
+        : query(collection(db, "invoices"), where("staffId", "==", user.id)),
+    );
     const existingInvoiceNumbers = existingInvoicesSnap.docs.map(
       (d) => (d.data() as StoredSaleInvoice).number,
     );
@@ -981,14 +1057,20 @@ export const firestoreStore = {
 
     const [custInvoicesSnap, allColsSnap] = await Promise.all([
       getDocs(
-        query(collection(db, "invoices"), where("customerId", "==", customerId)),
+        user.role === "admin"
+          ? query(collection(db, "invoices"), where("customerId", "==", customerId))
+          : query(collection(db, "invoices"), where("staffId", "==", user.id)),
       ),
-      getDocs(collection(db, "collections")),
+      getDocs(
+        user.role === "admin"
+          ? collection(db, "collections")
+          : query(collection(db, "collections"), where("staffId", "==", user.id)),
+      ),
     ]);
 
     const openInvoiceIds = custInvoicesSnap.docs
       .map((d) => d.data() as StoredSaleInvoice)
-      .filter((inv) => inv.due > 0)
+      .filter((inv) => inv.customerId === customerId && inv.due > 0)
       .sort((a, b) => Date.parse(a.date) - Date.parse(b.date))
       .map((inv) => inv.id);
 
@@ -2055,7 +2137,7 @@ export const firestoreStore = {
     const user = await getCurrentUserOrThrow(userId);
     requireAdmin(user);
 
-    const raw = await fetchRawState(true);
+    const raw = await fetchRawState(user);
     const sortedInvoices = sortByDateDesc(raw.invoices);
     const sortedCollections = sortByDateDesc(raw.collections);
     const sortedHandovers = sortByDateDesc(raw.handovers);
@@ -2087,10 +2169,7 @@ export const firestoreStore = {
 
     const name = typeof body.name === "string" ? body.name.trim() : "";
     const phone = normalizePhoneDigits(body.phone);
-    const password =
-      typeof body.password === "string"
-        ? body.password.trim()
-        : String(body.password ?? "").trim();
+    const password = normalizePasswordInput(body.password);
     const note = typeof body.note === "string" ? body.note.trim() : "";
 
     if (!name) throw new StoreError(400, "স্টাফের নাম লিখুন");
@@ -2110,23 +2189,43 @@ export const firestoreStore = {
       );
     }
 
-    const id = makeId("usr-staff");
-    const passwordHash = await hashPassword(password);
+    const email = phoneToAuthEmail(phone);
+    const secondaryAuth = await getSecondaryStaffAuth();
+
+    let createdUser;
+    try {
+      const cred = await createUserWithEmailAndPassword(
+        secondaryAuth,
+        email,
+        password,
+      );
+      createdUser = cred.user;
+    } catch (error) {
+      throw new StoreError(
+        400,
+        mapFirebaseAuthError(error, "নতুন স্টাফ অ্যাকাউন্ট তৈরি করা যায়নি"),
+      );
+    }
+
+    const uid = createdUser.uid;
     const newStaff: StoredUserRecord = {
-      id,
+      id: uid,
+      uid,
       name,
       phone,
       role: "staff",
-      passwordHash,
       active: true,
       ...(note ? { note } : {}),
       createdAt: new Date().toISOString(),
     };
 
     try {
-      await setDoc(doc(db, "users", id), newStaff);
+      await setDoc(doc(db, "users", uid), newStaff);
     } catch (error) {
-      handleStoreFirestoreError(error, OperationType.CREATE, `users/${id}`);
+      await deleteUser(createdUser).catch(() => {});
+      handleStoreFirestoreError(error, OperationType.CREATE, `users/${uid}`);
+    } finally {
+      await signOut(secondaryAuth).catch(() => {});
     }
 
     const bootstrap = await this.bootstrap(userId);
@@ -2138,8 +2237,6 @@ export const firestoreStore = {
     targetId: string,
     body: {
       name?: string;
-      phone?: string;
-      password?: string;
       active?: boolean;
       note?: string;
     },
@@ -2152,7 +2249,17 @@ export const firestoreStore = {
     if (!snap.exists()) {
       throw new StoreError(404, "স্টাফ খুঁজে পাওয়া যায়নি");
     }
-    const target = { ...(snap.data() as StoredUserRecord) };
+    const existingData = snap.data() as StoredUserRecord;
+    const target: StoredUserRecord = {
+      id: existingData.id || targetId,
+      uid: existingData.uid || targetId,
+      name: existingData.name,
+      phone: existingData.phone,
+      role: existingData.role,
+      active: Boolean(existingData.active),
+      ...(existingData.note ? { note: existingData.note } : {}),
+      createdAt: existingData.createdAt,
+    };
     let nameChanged = false;
 
     if (body.name !== undefined) {
@@ -2162,23 +2269,6 @@ export const firestoreStore = {
         target.name = name;
         nameChanged = true;
       }
-    }
-
-    if (body.phone !== undefined) {
-      const phone = normalizePhoneDigits(body.phone);
-      if (phone.length < 6) throw new StoreError(400, "সঠিক মোবাইল নম্বর দিন");
-      const usersSnap = await getDocs(collection(db, "users"));
-      const duplicate = usersSnap.docs.some((d) => {
-        const u = d.data() as StoredUserRecord;
-        return u.id !== target.id && normalizePhoneDigits(u.phone) === phone;
-      });
-      if (duplicate) {
-        throw new StoreError(
-          400,
-          "এই মোবাইল নম্বর অন্য অ্যাকাউন্টে ব্যবহৃত হচ্ছে",
-        );
-      }
-      target.phone = phone;
     }
 
     if (body.active !== undefined) {
@@ -2198,16 +2288,6 @@ export const firestoreStore = {
         target.note = note;
       } else {
         delete target.note;
-      }
-    }
-
-    if (body.password !== undefined) {
-      const password = String(body.password).trim();
-      if (password) {
-        if (password.length < 6) {
-          throw new StoreError(400, "পাসওয়ার্ড কমপক্ষে ৬ অক্ষরের হতে হবে");
-        }
-        target.passwordHash = await hashPassword(password);
       }
     }
 
@@ -2237,48 +2317,19 @@ export const firestoreStore = {
     return { bootstrap };
   },
 
-  async changeStaffPassword(
-    adminUserId: string | null,
-    targetStaffId: string,
-    newPassword: string,
-  ): Promise<{ bootstrap: BootstrapPayload }> {
-    const admin = await getCurrentUserOrThrow(adminUserId);
-    requireAdmin(admin);
-
-    const trimmed = String(newPassword ?? "").trim();
-    if (trimmed.length < 6) {
-      throw new StoreError(400, "নতুন পাসওয়ার্ড কমপক্ষে ৬ অক্ষরের হতে হবে");
-    }
-
-    const targetRef = doc(db, "users", targetStaffId);
-    const snap = await getDoc(targetRef);
-    if (!snap.exists()) {
-      throw new StoreError(404, "স্টাফ খুঁজে পাওয়া যায়নি");
-    }
-
-    const passwordHash = await hashPassword(trimmed);
-    try {
-      await updateDoc(targetRef, { passwordHash });
-    } catch (error) {
-      handleStoreFirestoreError(
-        error,
-        OperationType.UPDATE,
-        `users/${targetStaffId}`,
-      );
-    }
-
-    const bootstrap = await this.bootstrap(adminUserId);
-    return { bootstrap };
-  },
-
   async changeOwnPassword(
     userId: string | null,
     oldPassword: string,
     newPassword: string,
   ): Promise<void> {
     const user = await getCurrentUserOrThrow(userId);
-    const oldPwd = String(oldPassword ?? "");
-    const nextPwd = String(newPassword ?? "").trim();
+    const fbUser = auth.currentUser;
+    if (!fbUser || fbUser.uid !== user.uid) {
+      throw new StoreError(401, "আবার লগইন করে চেষ্টা করুন");
+    }
+
+    const oldPwd = normalizePasswordInput(oldPassword);
+    const nextPwd = normalizePasswordInput(newPassword);
 
     if (!oldPwd) {
       throw new StoreError(400, "বর্তমান পাসওয়ার্ড লিখুন");
@@ -2287,16 +2338,38 @@ export const firestoreStore = {
       throw new StoreError(400, "নতুন পাসওয়ার্ড কমপক্ষে ৬ অক্ষরের হতে হবে");
     }
 
-    const matches = await verifyPassword(oldPwd, user.passwordHash);
-    if (!matches) {
-      throw new StoreError(401, "বর্তমান পাসওয়ার্ড সঠিক নয়");
+    const authEmail = fbUser.email || phoneToAuthEmail(user.phone);
+    try {
+      const credential = EmailAuthProvider.credential(authEmail, oldPwd);
+      await reauthenticateWithCredential(fbUser, credential);
+    } catch (error) {
+      const code =
+        error &&
+        typeof error === "object" &&
+        "code" in error &&
+        typeof (error as { code?: unknown }).code === "string"
+          ? (error as { code: string }).code.toLowerCase()
+          : "";
+      if (
+        code === "auth/invalid-credential" ||
+        code === "auth/wrong-password" ||
+        code === "auth/invalid-login-credentials"
+      ) {
+        throw new StoreError(401, "বর্তমান পাসওয়ার্ড সঠিক নয়");
+      }
+      throw new StoreError(
+        401,
+        mapFirebaseAuthError(error, "বর্তমান পাসওয়ার্ড যাচাই করা যায়নি"),
+      );
     }
 
-    const passwordHash = await hashPassword(nextPwd);
     try {
-      await updateDoc(doc(db, "users", user.id), { passwordHash });
+      await updatePassword(fbUser, nextPwd);
     } catch (error) {
-      handleStoreFirestoreError(error, OperationType.UPDATE, `users/${user.id}`);
+      throw new StoreError(
+        400,
+        mapFirebaseAuthError(error, "পাসওয়ার্ড পরিবর্তন করা যায়নি"),
+      );
     }
   },
 
@@ -2305,7 +2378,6 @@ export const firestoreStore = {
     body: {
       store?: Partial<StoreProfile>;
       settings?: Partial<StoreSettings>;
-      adminPassword?: string;
     },
   ): Promise<{ bootstrap: BootstrapPayload }> {
     const user = await getCurrentUserOrThrow(userId);
@@ -2356,27 +2428,13 @@ export const firestoreStore = {
       }
     }
 
-    const batch = writeBatch(db);
-    batch.set(metaRef, {
-      store: nextStore,
-      settings: nextSettings,
-      openingCash: Number(current.openingCash ?? 0),
-      updatedAt: new Date().toISOString(),
-    });
-
-    if (body.adminPassword !== undefined) {
-      const nextPass = String(body.adminPassword).trim();
-      if (nextPass) {
-        if (nextPass.length < 6) {
-          throw new StoreError(400, "পাসওয়ার্ড কমপক্ষে ৬ অক্ষরের হতে হবে");
-        }
-        const passwordHash = await hashPassword(nextPass);
-        batch.update(doc(db, "users", user.id), { passwordHash });
-      }
-    }
-
     try {
-      await batch.commit();
+      await setDoc(metaRef, {
+        store: nextStore,
+        settings: nextSettings,
+        openingCash: Number(current.openingCash ?? 0),
+        updatedAt: new Date().toISOString(),
+      });
     } catch (error) {
       handleStoreFirestoreError(error, OperationType.UPDATE, "meta/store");
     }
@@ -2388,7 +2446,7 @@ export const firestoreStore = {
   async exportBackupJson(userId: string | null): Promise<string> {
     const user = await getCurrentUserOrThrow(userId);
     requireAdmin(user);
-    const raw = await fetchRawState(true);
+    const raw = await fetchRawState(user);
     const exportPayload = {
       exportedAt: new Date().toISOString(),
       store: raw.meta.store,

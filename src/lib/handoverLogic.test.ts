@@ -1,22 +1,26 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { hashPassword, verifyPassword } from "./crypto";
+import {
+  mapFirebaseAuthError,
+  normalizePasswordInput,
+  phoneToAuthEmail,
+  stripInternalDomain,
+} from "./authHelpers";
 import { computeStaffPerformance, normalizePhoneDigits } from "./handoverCalc";
 
-test("salted SHA-256 password hashing and verification", async () => {
-  const hash1 = await hashPassword("01806476652");
-  const hash2 = await hashPassword("01806476652");
-
-  // Unique random salts produce different stored hashes for same plaintext
-  assert.notEqual(hash1, hash2);
-  assert.equal(hash1.startsWith("sha256$"), true);
-
-  assert.equal(await verifyPassword("01806476652", hash1), true);
-  assert.equal(await verifyPassword("01806476652", hash2), true);
-  // Bengali digits normalized to English digits
-  assert.equal(await verifyPassword("০১৮০৬৪৭৬৬৫২", hash1), true);
-  // Wrong password rejected
-  assert.equal(await verifyPassword("01806476653", hash1), false);
+test("hidden-domain auth helpers normalize Bengali digits and never leak domain", () => {
+  assert.equal(phoneToAuthEmail("01806476652"), "01806476652@growdeshit.com");
+  assert.equal(phoneToAuthEmail("০১৮০৬৪৭৬৬৫৩"), "01806476653@growdeshit.com");
+  assert.equal(phoneToAuthEmail("+8801806476654"), "01806476654@growdeshit.com");
+  assert.equal(normalizePasswordInput("০১৮০৬৪৭৬৬৫২"), "01806476652");
+  assert.equal(
+    stripInternalDomain("Error for 01806476652@growdeshit.com"),
+    "Error for 01806476652",
+  );
+  const errMsg = mapFirebaseAuthError({ code: "auth/invalid-credential" });
+  assert.equal(errMsg.includes("@"), false);
+  assert.equal(errMsg.includes("growdeshit"), false);
+  assert.equal(errMsg, "মোবাইল নম্বর অথবা পাসওয়ার্ড সঠিক নয়");
 });
 
 test("phone number normalizes Bengali digits and +880 prefix", () => {

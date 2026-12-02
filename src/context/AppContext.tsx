@@ -25,7 +25,6 @@ import {
   type SupplierUpdateInput,
 } from "../lib/api";
 import { useOnlineStatus } from "../hooks/useOnlineStatus";
-import { ensureInitialSeed } from "../lib/firestoreStore";
 import { formatMoneyBn, normalizePhone } from "../lib/format";
 import { navigate } from "../lib/router";
 import type {
@@ -88,18 +87,14 @@ export interface AppContextValue {
     id: string,
     input: {
       name?: string;
-      phone?: string;
-      password?: string;
       active?: boolean;
       note?: string;
     },
   ) => Promise<void>;
-  changeStaffPassword: (id: string, newPassword: string) => Promise<void>;
   changeOwnPassword: (oldPassword: string, newPassword: string) => Promise<void>;
   updateSettings: (input: {
     store?: Partial<StoreProfile>;
     settings?: Partial<StoreSettings>;
-    adminPassword?: string;
   }) => Promise<void>;
 }
 
@@ -107,6 +102,7 @@ const AppContext = createContext<AppContextValue | null>(null);
 
 export function AppProvider({ children }: { children: ReactNode }) {
   const isOnline = useOnlineStatus();
+  const [authReady, setAuthReady] = useState<boolean>(false);
   const [sessionUid, setSessionUid] = useState<string | null>(() =>
     getStoredToken(),
   );
@@ -134,17 +130,23 @@ export function AppProvider({ children }: { children: ReactNode }) {
     };
   }, []);
 
-  // Ensure initial users + store metadata are seeded on first run (online only)
+  // Authoritative Firebase Auth state listener
   useEffect(() => {
-    if (!isOnline) return;
-    ensureInitialSeed().catch(() => {
-      // Login / subscribe will surface connectivity errors cleanly
+    const unsubscribe = api.onAuthChange((uid) => {
+      setSessionUid(uid);
+      setAuthReady(true);
+      if (!uid) {
+        clearStoredToken();
+        setData(null);
+        setLoading(false);
+      }
     });
-  }, [isOnline]);
+    return unsubscribe;
+  }, []);
 
-  // Online-only realtime Firestore listeners for active session
+  // Online-only role-scoped data subscription once Firebase Auth is ready
   useEffect(() => {
-    if (!isOnline) {
+    if (!authReady || !isOnline) {
       return;
     }
 
@@ -166,6 +168,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
       },
       (reason) => {
         if (!active) return;
+        void api.logout().catch(() => {});
         clearStoredToken();
         setSessionUid(null);
         setData(null);
@@ -191,7 +194,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
       unsubscribe();
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [sessionUid, isOnline, toast]);
+  }, [authReady, sessionUid, isOnline, toast]);
 
   const login = useCallback(async (phone: string, password: string) => {
     const res = await api.login(normalizePhone(phone), password);
@@ -404,8 +407,6 @@ export function AppProvider({ children }: { children: ReactNode }) {
       id: string,
       input: {
         name?: string;
-        phone?: string;
-        password?: string;
         active?: boolean;
         note?: string;
       },
@@ -413,15 +414,6 @@ export function AppProvider({ children }: { children: ReactNode }) {
       const res = await api.updateStaff(id, input);
       setData(res.bootstrap);
       toast("স্টাফের তথ্য আপডেট হয়েছে");
-    },
-    [toast],
-  );
-
-  const changeStaffPassword = useCallback(
-    async (id: string, newPassword: string) => {
-      const res = await api.changeStaffPassword(id, newPassword);
-      setData(res.bootstrap);
-      toast("স্টাফের পাসওয়ার্ড পরিবর্তন হয়েছে");
     },
     [toast],
   );
@@ -438,7 +430,6 @@ export function AppProvider({ children }: { children: ReactNode }) {
     async (input: {
       store?: Partial<StoreProfile>;
       settings?: Partial<StoreSettings>;
-      adminPassword?: string;
     }) => {
       const res = await api.updateSettings(input);
       setData(res.bootstrap);
@@ -474,7 +465,6 @@ export function AppProvider({ children }: { children: ReactNode }) {
       createLedger,
       createStaff,
       updateStaff,
-      changeStaffPassword,
       changeOwnPassword,
       updateSettings,
     }),
@@ -503,7 +493,6 @@ export function AppProvider({ children }: { children: ReactNode }) {
       createLedger,
       createStaff,
       updateStaff,
-      changeStaffPassword,
       changeOwnPassword,
       updateSettings,
     ],

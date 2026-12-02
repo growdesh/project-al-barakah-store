@@ -1,46 +1,384 @@
 rules_version = '2';
 
-// WARNING: These Firestore rules are intentionally open for this version because
-// the app uses simple Firestore-based mobile number + password login without
-// Firebase Auth/OTP (as requested). Tighten these rules later by migrating to
-// Firebase Authentication (or custom auth tokens) and enforcing role-based checks.
 service cloud.firestore {
   match /databases/{database}/documents {
+
+    // Global default-deny safety net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // ────────────────────────── Helpers ──────────────────────────
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function currentUserPath() {
+      return /databases/$(database)/documents/users/$(request.auth.uid);
+    }
+
+    function isActiveUser() {
+      return isSignedIn()
+        && exists(currentUserPath())
+        && get(currentUserPath()).data.active == true;
+    }
+
+    function isAdmin() {
+      return isActiveUser()
+        && get(currentUserPath()).data.role == 'admin';
+    }
+
+    function isStaff() {
+      return isActiveUser()
+        && get(currentUserPath()).data.role == 'staff';
+    }
+
+    function optStr(data, field, maxLen) {
+      return !(field in data) || (data[field] is string && data[field].size() <= maxLen);
+    }
+
+    // ──────────────────── Validation Blueprints ────────────────────
+
+    function isValidMeta(data) {
+      return data.keys().hasAll(['store', 'settings', 'openingCash'])
+        && data.keys().hasOnly(['store', 'settings', 'openingCash', 'updatedAt'])
+        && data.store is map
+        && data.settings is map
+        && data.openingCash is number
+        && optStr(data, 'updatedAt', 64);
+    }
+
+    function isValidUser(data, userId) {
+      return data.keys().hasAll(['id', 'uid', 'name', 'phone', 'role', 'active', 'createdAt'])
+        && data.keys().hasOnly(['id', 'uid', 'name', 'phone', 'role', 'active', 'note', 'createdAt'])
+        && data.id == userId
+        && data.uid == userId
+        && data.name is string && data.name.size() >= 1 && data.name.size() <= 120
+        && data.phone is string && data.phone.size() >= 6 && data.phone.size() <= 20
+        && data.role in ['admin', 'staff']
+        && data.active is bool
+        && data.createdAt is string && data.createdAt.size() <= 64
+        && optStr(data, 'note', 300);
+    }
+
+    function isValidProduct(data, productId) {
+      return data.keys().hasAll(['id', 'name', 'sku', 'category', 'unit', 'purchaseRate', 'saleRate', 'stock', 'minStock'])
+        && data.keys().hasOnly(['id', 'name', 'sku', 'barcode', 'category', 'unit', 'purchaseRate', 'saleRate', 'stock', 'minStock'])
+        && data.id == productId
+        && data.name is string && data.name.size() >= 1 && data.name.size() <= 200
+        && data.sku is string && data.sku.size() <= 64
+        && optStr(data, 'barcode', 64)
+        && data.category is string && data.category.size() <= 100
+        && data.unit is string && data.unit.size() <= 40
+        && data.purchaseRate is number && data.purchaseRate >= 0
+        && data.saleRate is number && data.saleRate >= 0
+        && data.stock is number
+        && data.minStock is number && data.minStock >= 0;
+    }
+
+    function isValidCustomer(data, customerId) {
+      return data.keys().hasAll(['id', 'name', 'mobile', 'area', 'openingDue', 'due', 'createdAt'])
+        && data.keys().hasOnly(['id', 'name', 'mobile', 'area', 'openingDue', 'due', 'createdAt'])
+        && data.id == customerId
+        && data.name is string && data.name.size() >= 1 && data.name.size() <= 160
+        && data.mobile is string && data.mobile.size() <= 20
+        && data.area is string && data.area.size() <= 160
+        && data.openingDue is number && data.openingDue >= 0
+        && data.due is number && data.due >= 0
+        && data.createdAt is string && data.createdAt.size() <= 64;
+    }
+
+    function isValidSupplier(data, supplierId) {
+      return data.keys().hasAll(['id', 'name', 'mobile', 'area', 'due', 'lastTxn'])
+        && data.keys().hasOnly(['id', 'name', 'mobile', 'area', 'due', 'lastTxn'])
+        && data.id == supplierId
+        && data.name is string && data.name.size() >= 1 && data.name.size() <= 160
+        && data.mobile is string && data.mobile.size() <= 20
+        && data.area is string && data.area.size() <= 160
+        && data.due is number && data.due >= 0
+        && data.lastTxn is string && data.lastTxn.size() <= 80;
+    }
+
+    function isValidInvoice(data, invoiceId) {
+      return data.keys().hasAll([
+          'id', 'number', 'date', 'customerId', 'customerName', 'customerMobile',
+          'staffId', 'staffName', 'items', 'itemsCount', 'subTotal', 'discount',
+          'total', 'initialPaid', 'paid', 'due', 'status'
+        ])
+        && data.keys().hasOnly([
+          'id', 'number', 'date', 'customerId', 'customerName', 'customerMobile',
+          'staffId', 'staffName', 'items', 'itemsCount', 'subTotal', 'discount',
+          'total', 'initialPaid', 'paid', 'due', 'status', 'note'
+        ])
+        && data.id == invoiceId
+        && data.number is string && data.number.size() >= 1 && data.number.size() <= 64
+        && data.date is string && data.date.size() <= 64
+        && data.customerId is string && data.customerId.size() <= 128
+        && data.customerName is string && data.customerName.size() <= 160
+        && data.customerMobile is string && data.customerMobile.size() <= 20
+        && isValidId(data.staffId)
+        && data.staffName is string && data.staffName.size() <= 120
+        && data.items is list && data.items.size() >= 1 && data.items.size() <= 200
+        && data.itemsCount is number && data.itemsCount > 0
+        && data.subTotal is number && data.subTotal >= 0
+        && data.discount is number && data.discount >= 0
+        && data.total is number && data.total >= 0
+        && data.initialPaid is number && data.initialPaid >= 0
+        && data.paid is number && data.paid >= 0
+        && data.due is number && data.due >= 0
+        && data.status in ['paid', 'partial', 'due']
+        && optStr(data, 'note', 500);
+    }
+
+    function isValidPurchase(data, purchaseId) {
+      return data.keys().hasAll([
+          'id', 'number', 'date', 'supplierId', 'supplierName', 'supplierMobile',
+          'items', 'itemsCount', 'subTotal', 'discount', 'total', 'paid', 'due', 'status'
+        ])
+        && data.keys().hasOnly([
+          'id', 'number', 'date', 'supplierId', 'supplierName', 'supplierMobile',
+          'items', 'itemsCount', 'subTotal', 'discount', 'total', 'paid', 'due', 'status', 'note'
+        ])
+        && data.id == purchaseId
+        && data.number is string && data.number.size() >= 1 && data.number.size() <= 64
+        && data.date is string && data.date.size() <= 64
+        && isValidId(data.supplierId)
+        && data.supplierName is string && data.supplierName.size() <= 160
+        && data.supplierMobile is string && data.supplierMobile.size() <= 20
+        && data.items is list && data.items.size() >= 1 && data.items.size() <= 200
+        && data.itemsCount is number && data.itemsCount > 0
+        && data.subTotal is number && data.subTotal >= 0
+        && data.discount is number && data.discount >= 0
+        && data.total is number && data.total >= 0
+        && data.paid is number && data.paid >= 0
+        && data.due is number && data.due >= 0
+        && data.status in ['paid', 'partial', 'due']
+        && optStr(data, 'note', 500);
+    }
+
+    function isValidCollection(data, collectionId) {
+      return data.keys().hasAll([
+          'id', 'receiptNo', 'date', 'customerId', 'customerName', 'customerMobile',
+          'amount', 'staffId', 'staffName'
+        ])
+        && data.keys().hasOnly([
+          'id', 'receiptNo', 'date', 'customerId', 'customerName', 'customerMobile',
+          'invoiceId', 'invoiceNumber', 'amount', 'staffId', 'staffName', 'note'
+        ])
+        && data.id == collectionId
+        && data.receiptNo is string && data.receiptNo.size() >= 1 && data.receiptNo.size() <= 64
+        && data.date is string && data.date.size() <= 64
+        && isValidId(data.customerId)
+        && data.customerName is string && data.customerName.size() <= 160
+        && data.customerMobile is string && data.customerMobile.size() <= 20
+        && optStr(data, 'invoiceId', 128)
+        && optStr(data, 'invoiceNumber', 64)
+        && data.amount is number && data.amount > 0
+        && isValidId(data.staffId)
+        && data.staffName is string && data.staffName.size() <= 120
+        && optStr(data, 'note', 500);
+    }
+
+    function isValidLedger(data, ledgerId) {
+      return data.keys().hasAll(['id', 'date', 'party', 'amount', 'direction', 'kind'])
+        && data.keys().hasOnly([
+          'id', 'date', 'party', 'amount', 'direction', 'kind',
+          'category', 'staffId', 'staffName', 'refId', 'note'
+        ])
+        && data.id == ledgerId
+        && data.date is string && data.date.size() <= 64
+        && data.party is string && data.party.size() >= 1 && data.party.size() <= 200
+        && data.amount is number && data.amount > 0
+        && data.direction in ['in', 'out']
+        && data.kind in ['sale', 'collection', 'purchase', 'supplier_payment', 'expense', 'adjustment', 'staff_handover']
+        && optStr(data, 'category', 120)
+        && optStr(data, 'staffId', 128)
+        && optStr(data, 'staffName', 120)
+        && optStr(data, 'refId', 128)
+        && optStr(data, 'note', 500);
+    }
+
+    function isValidHandover(data, handoverId) {
+      return data.keys().hasAll([
+          'id', 'staffId', 'staffName', 'amount', 'balanceBefore', 'balanceAfter',
+          'takenBy', 'createdAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'staffId', 'staffName', 'amount', 'balanceBefore', 'balanceAfter',
+          'note', 'takenBy', 'takenByName', 'createdAt'
+        ])
+        && data.id == handoverId
+        && isValidId(data.staffId)
+        && data.staffName is string && data.staffName.size() >= 1 && data.staffName.size() <= 120
+        && data.amount is number && data.amount > 0
+        && data.balanceBefore is number && data.balanceBefore >= data.amount
+        && data.balanceAfter is number && data.balanceAfter >= 0
+        && isValidId(data.takenBy)
+        && optStr(data, 'takenByName', 120)
+        && optStr(data, 'note', 500)
+        && data.createdAt is string && data.createdAt.size() <= 64;
+    }
+
+    function isValidStaffCash(data, staffId) {
+      return data.keys().hasAll(['staffId', 'cashBalance', 'totalHandedOver', 'updatedAt'])
+        && data.keys().hasOnly(['staffId', 'cashBalance', 'totalHandedOver', 'updatedAt'])
+        && data.staffId == staffId
+        && data.cashBalance is number && data.cashBalance >= 0
+        && data.totalHandedOver is number && data.totalHandedOver >= 0
+        && data.updatedAt is string && data.updatedAt.size() <= 64;
+    }
+
+    // ───────────────────────── Collections ─────────────────────────
+
     match /meta/{docId} {
-      allow read, write: if true;
+      allow get: if isActiveUser() && isValidId(docId);
+      allow list: if isAdmin();
+      allow create, update: if isAdmin() && isValidId(docId) && isValidMeta(request.resource.data);
+      allow delete: if false;
     }
+
     match /users/{userId} {
-      allow read, write: if true;
+      allow get: if isSignedIn() && isValidId(userId) && (request.auth.uid == userId || isAdmin());
+      allow list: if isAdmin();
+      allow create: if isAdmin() && isValidId(userId) && isValidUser(request.resource.data, userId);
+      allow update: if isAdmin()
+        && isValidId(userId)
+        && isValidUser(request.resource.data, userId)
+        && request.resource.data.uid == resource.data.uid
+        && request.resource.data.phone == resource.data.phone
+        && request.resource.data.role == resource.data.role
+        && request.resource.data.createdAt == resource.data.createdAt;
+      allow delete: if isAdmin() && isValidId(userId) && userId != request.auth.uid;
     }
+
     match /products/{productId} {
-      allow read, write: if true;
+      allow get: if isActiveUser() && isValidId(productId);
+      allow list: if isActiveUser();
+      allow create: if isAdmin() && isValidId(productId) && isValidProduct(request.resource.data, productId);
+      allow update: if isValidId(productId)
+        && isValidProduct(request.resource.data, productId)
+        && (
+          isAdmin()
+          || (isStaff() && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['stock']))
+        );
+      allow delete: if isAdmin() && isValidId(productId);
     }
+
     match /customers/{customerId} {
-      allow read, write: if true;
+      allow get: if isActiveUser() && isValidId(customerId);
+      allow list: if isActiveUser();
+      allow create: if isActiveUser() && isValidId(customerId) && isValidCustomer(request.resource.data, customerId);
+      allow update: if isValidId(customerId)
+        && isValidCustomer(request.resource.data, customerId)
+        && (
+          isAdmin()
+          || (isStaff() && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['due']))
+        );
+      allow delete: if isAdmin() && isValidId(customerId);
     }
+
     match /suppliers/{supplierId} {
-      allow read, write: if true;
+      allow get: if isAdmin() && isValidId(supplierId);
+      allow list: if isAdmin();
+      allow create, update: if isAdmin() && isValidId(supplierId) && isValidSupplier(request.resource.data, supplierId);
+      allow delete: if isAdmin() && isValidId(supplierId);
     }
+
     match /invoices/{invoiceId} {
-      allow read, write: if true;
+      allow get: if isValidId(invoiceId)
+        && (isAdmin() || (isActiveUser() && resource.data.staffId == request.auth.uid));
+      allow list: if isAdmin() || (isActiveUser() && resource.data.staffId == request.auth.uid);
+      allow create: if isActiveUser()
+        && isValidId(invoiceId)
+        && isValidInvoice(request.resource.data, invoiceId)
+        && request.resource.data.staffId == request.auth.uid;
+      allow update: if isValidId(invoiceId)
+        && isValidInvoice(request.resource.data, invoiceId)
+        && request.resource.data.staffId == resource.data.staffId
+        && request.resource.data.initialPaid == resource.data.initialPaid
+        && (
+          isAdmin()
+          || (
+            isActiveUser()
+            && resource.data.staffId == request.auth.uid
+            && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['paid', 'due', 'status'])
+          )
+        );
+      allow delete: if isAdmin() && isValidId(invoiceId);
     }
+
     match /purchases/{purchaseId} {
-      allow read, write: if true;
+      allow get: if isAdmin() && isValidId(purchaseId);
+      allow list: if isAdmin();
+      allow create, update: if isAdmin() && isValidId(purchaseId) && isValidPurchase(request.resource.data, purchaseId);
+      allow delete: if isAdmin() && isValidId(purchaseId);
     }
+
     match /collections/{collectionId} {
-      allow read, write: if true;
+      allow get: if isValidId(collectionId)
+        && (isAdmin() || (isActiveUser() && resource.data.staffId == request.auth.uid));
+      allow list: if isAdmin() || (isActiveUser() && resource.data.staffId == request.auth.uid);
+      allow create: if isActiveUser()
+        && isValidId(collectionId)
+        && isValidCollection(request.resource.data, collectionId)
+        && request.resource.data.staffId == request.auth.uid;
+      allow update: if isAdmin()
+        && isValidId(collectionId)
+        && isValidCollection(request.resource.data, collectionId)
+        && request.resource.data.staffId == resource.data.staffId;
+      allow delete: if isAdmin() && isValidId(collectionId);
     }
+
     match /ledger/{ledgerId} {
-      allow read, write: if true;
+      allow get: if isValidId(ledgerId)
+        && (isAdmin() || (isActiveUser() && resource.data.staffId == request.auth.uid));
+      allow list: if isAdmin() || (isActiveUser() && resource.data.staffId == request.auth.uid);
+      allow create, update: if isAdmin() && isValidId(ledgerId) && isValidLedger(request.resource.data, ledgerId);
+      allow delete: if isAdmin() && isValidId(ledgerId);
     }
+
     match /handovers/{handoverId} {
-      allow read, write: if true;
+      allow get: if isValidId(handoverId)
+        && (isAdmin() || (isActiveUser() && resource.data.staffId == request.auth.uid));
+      allow list: if isAdmin() || (isActiveUser() && resource.data.staffId == request.auth.uid);
+      allow create: if isAdmin()
+        && isValidId(handoverId)
+        && isValidHandover(request.resource.data, handoverId)
+        && request.resource.data.takenBy == request.auth.uid;
+      allow update: if isAdmin()
+        && isValidId(handoverId)
+        && isValidHandover(request.resource.data, handoverId)
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['staffName']);
+      allow delete: if isAdmin() && isValidId(handoverId);
     }
+
     match /staffCash/{staffId} {
-      allow read, write: if true;
-    }
-    match /test/{docId} {
-      allow read: if true;
+      allow get: if isValidId(staffId)
+        && (isAdmin() || (isActiveUser() && request.auth.uid == staffId));
+      allow list: if isAdmin();
+      allow create: if isValidId(staffId)
+        && isValidStaffCash(request.resource.data, staffId)
+        && (
+          isAdmin()
+          || (isActiveUser() && request.auth.uid == staffId && request.resource.data.totalHandedOver == 0)
+        );
+      allow update: if isValidId(staffId)
+        && isValidStaffCash(request.resource.data, staffId)
+        && (
+          isAdmin()
+          || (
+            isActiveUser()
+            && request.auth.uid == staffId
+            && request.resource.data.totalHandedOver == resource.data.totalHandedOver
+            && request.resource.data.cashBalance >= resource.data.cashBalance
+          )
+        );
+      allow delete: if isAdmin() && isValidId(staffId);
     }
   }
 }

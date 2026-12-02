@@ -6,7 +6,6 @@ import {
   FileBarChart2,
   HandCoins,
   History,
-  KeyRound,
   Pencil,
   Printer,
   Search,
@@ -54,7 +53,6 @@ export function StaffScreen() {
     createStaff,
     updateStaff,
     createHandover,
-    changeStaffPassword,
   } = useApp();
 
   const [search, setSearch] = useState<string>("");
@@ -89,16 +87,6 @@ export function StaffScreen() {
   const [handoverError, setHandoverError] = useState<string | null>(null);
   const [handoverSaving, setHandoverSaving] = useState<boolean>(false);
 
-  // Change Staff Password Modal State ("পাসওয়ার্ড পরিবর্তন")
-  const [pwdMember, setPwdMember] = useState<StaffPerformance | null>(null);
-  const [newStaffPwd, setNewStaffPwd] = useState<string>("");
-  const [confirmStaffPwd, setConfirmStaffPwd] = useState<string>("");
-  const [showNewStaffPwd, setShowNewStaffPwd] = useState<boolean>(false);
-  const [showConfirmStaffPwd, setShowConfirmStaffPwd] =
-    useState<boolean>(false);
-  const [pwdError, setPwdError] = useState<string | null>(null);
-  const [pwdSaving, setPwdSaving] = useState<boolean>(false);
-
   // Staff Detail Report Modal State
   const [reportMember, setReportMember] = useState<StaffPerformance | null>(
     null,
@@ -110,7 +98,6 @@ export function StaffScreen() {
   const addFormId = useId();
   const editFormId = useId();
   const handoverFormId = useId();
-  const pwdFormId = useId();
 
   const staffOnly = useMemo(
     () => (data?.staff ?? []).filter((m) => m.role === "staff"),
@@ -242,15 +229,10 @@ export function StaffScreen() {
     setEditError(null);
 
     const name = editName.trim();
-    const phone = normalizePhone(editPhone);
     const note = editNote.trim();
 
     if (!name) {
       setEditError("স্টাফের নাম খালি রাখা যাবে না");
-      return;
-    }
-    if (phone.length < 6) {
-      setEditError("সঠিক মোবাইল নম্বর দিন");
       return;
     }
 
@@ -258,7 +240,6 @@ export function StaffScreen() {
     try {
       await updateStaff(editMember.id, {
         name,
-        phone,
         active: editMember.role === "admin" ? true : editActive,
         note,
       });
@@ -321,47 +302,6 @@ export function StaffScreen() {
       );
     } finally {
       setHandoverSaving(false);
-    }
-  };
-
-  const openPasswordModal = (member: StaffPerformance) => {
-    setPwdMember(member);
-    setNewStaffPwd("");
-    setConfirmStaffPwd("");
-    setShowNewStaffPwd(false);
-    setShowConfirmStaffPwd(false);
-    setPwdError(null);
-  };
-
-  const handlePasswordSubmit = async (e: FormEvent) => {
-    e.preventDefault();
-    if (!pwdMember) return;
-    setPwdError(null);
-
-    const next = newStaffPwd.trim();
-    const confirm = confirmStaffPwd.trim();
-
-    if (next.length < 6) {
-      setPwdError("নতুন পাসওয়ার্ড কমপক্ষে ৬ অক্ষরের হতে হবে");
-      return;
-    }
-    if (next !== confirm) {
-      setPwdError("নতুন পাসওয়ার্ড এবং নিশ্চিতকরণ পাসওয়ার্ড মিলছে না");
-      return;
-    }
-
-    setPwdSaving(true);
-    try {
-      await changeStaffPassword(pwdMember.id, next);
-      setPwdMember(null);
-    } catch (err) {
-      setPwdError(
-        err instanceof Error
-          ? err.message
-          : "পাসওয়ার্ড পরিবর্তন করা যায়নি",
-      );
-    } finally {
-      setPwdSaving(false);
     }
   };
 
@@ -645,17 +585,6 @@ export function StaffScreen() {
                       <span>হ্যান্ডওভার</span>
                     </button>
                   )}
-                  {isStaffRole && (
-                    <button
-                      type="button"
-                      aria-label={`পাসওয়ার্ড পরিবর্তন — ${member.name}`}
-                      onClick={() => openPasswordModal(member)}
-                      className="dm-btn dm-btn-outline dm-btn-sm"
-                    >
-                      <KeyRound size={14} aria-hidden="true" />
-                      <span>পাসওয়ার্ড পরিবর্তন</span>
-                    </button>
-                  )}
                   <button
                     type="button"
                     aria-label={`সম্পাদনা — ${member.name}`}
@@ -815,18 +744,6 @@ export function StaffScreen() {
                           <FileBarChart2 size={15} aria-hidden="true" />
                           <span>রিপোর্ট</span>
                         </button>
-                        {isStaffRole && (
-                          <button
-                            type="button"
-                            aria-label={`পাসওয়ার্ড পরিবর্তন — ${member.name}`}
-                            onClick={() => openPasswordModal(member)}
-                            className="dm-btn dm-btn-outline dm-btn-sm"
-                            style={{ minHeight: 40 }}
-                          >
-                            <KeyRound size={14} aria-hidden="true" />
-                            <span>পাসওয়ার্ড পরিবর্তন</span>
-                          </button>
-                        )}
                         <button
                           type="button"
                           aria-label={`সম্পাদনা — ${member.name}`}
@@ -1086,109 +1003,6 @@ export function StaffScreen() {
         )}
       </ModalDialog>
 
-      {/* Change Staff Password Modal ("পাসওয়ার্ড পরিবর্তন") */}
-      <ModalDialog
-        open={Boolean(pwdMember)}
-        onClose={() => setPwdMember(null)}
-        title="পাসওয়ার্ড পরিবর্তন"
-        subtitle={
-          pwdMember ? `${pwdMember.name} (${pwdMember.phone})` : undefined
-        }
-        footer={
-          <>
-            <button
-              type="button"
-              onClick={() => setPwdMember(null)}
-              className="dm-btn dm-btn-outline"
-            >
-              বাতিল
-            </button>
-            <button
-              type="submit"
-              form={pwdFormId}
-              disabled={pwdSaving}
-              className="dm-btn dm-btn-primary"
-            >
-              {pwdSaving ? "আপডেট হচ্ছে…" : "পাসওয়ার্ড সংরক্ষণ করুন"}
-            </button>
-          </>
-        }
-      >
-        <form
-          id={pwdFormId}
-          onSubmit={handlePasswordSubmit}
-          className="dm-form-grid"
-        >
-          {pwdError && (
-            <div className="dm-alert-error" role="alert">
-              <span>{pwdError}</span>
-            </div>
-          )}
-
-          <div className="dm-field">
-            <label htmlFor="staff-new-pwd">নতুন পাসওয়ার্ড *</label>
-            <div className="dm-password-wrap">
-              <input
-                id="staff-new-pwd"
-                type={showNewStaffPwd ? "text" : "password"}
-                autoComplete="new-password"
-                required
-                minLength={6}
-                value={newStaffPwd}
-                onChange={(e) => setNewStaffPwd(e.target.value)}
-                placeholder="কমপক্ষে ৬ অক্ষরের নতুন পাসওয়ার্ড"
-                className="dm-input"
-              />
-              <button
-                type="button"
-                onClick={() => setShowNewStaffPwd((v) => !v)}
-                aria-label={
-                  showNewStaffPwd ? "পাসওয়ার্ড লুকান" : "পাসওয়ার্ড দেখুন"
-                }
-                className="dm-password-toggle"
-              >
-                {showNewStaffPwd ? (
-                  <EyeOff size={18} aria-hidden="true" />
-                ) : (
-                  <Eye size={18} aria-hidden="true" />
-                )}
-              </button>
-            </div>
-          </div>
-
-          <div className="dm-field">
-            <label htmlFor="staff-confirm-pwd">পাসওয়ার্ড নিশ্চিত করুন *</label>
-            <div className="dm-password-wrap">
-              <input
-                id="staff-confirm-pwd"
-                type={showConfirmStaffPwd ? "text" : "password"}
-                autoComplete="new-password"
-                required
-                minLength={6}
-                value={confirmStaffPwd}
-                onChange={(e) => setConfirmStaffPwd(e.target.value)}
-                placeholder="নতুন পাসওয়ার্ড আবার লিখুন"
-                className="dm-input"
-              />
-              <button
-                type="button"
-                onClick={() => setShowConfirmStaffPwd((v) => !v)}
-                aria-label={
-                  showConfirmStaffPwd ? "পাসওয়ার্ড লুকান" : "পাসওয়ার্ড দেখুন"
-                }
-                className="dm-password-toggle"
-              >
-                {showConfirmStaffPwd ? (
-                  <EyeOff size={18} aria-hidden="true" />
-                ) : (
-                  <Eye size={18} aria-hidden="true" />
-                )}
-              </button>
-            </div>
-          </div>
-        </form>
-      </ModalDialog>
-
       {/* Add Staff Modal */}
       <ModalDialog
         open={addOpen}
@@ -1351,14 +1165,13 @@ export function StaffScreen() {
             </div>
 
             <div className="dm-field">
-              <label htmlFor="staff-edit-phone">মোবাইল নম্বর *</label>
+              <label htmlFor="staff-edit-phone">লগইন মোবাইল নম্বর</label>
               <input
                 id="staff-edit-phone"
                 type="tel"
-                inputMode="tel"
-                required
                 value={editPhone}
-                onChange={(e) => setEditPhone(e.target.value)}
+                readOnly
+                disabled
                 className="dm-input"
               />
             </div>
@@ -1406,6 +1219,24 @@ export function StaffScreen() {
               className="dm-input"
             />
           </div>
+
+          {editMember?.role === "staff" && (
+            <small
+              className="dm-text-muted"
+              style={{
+                display: "block",
+                padding: "8px 10px",
+                borderRadius: 8,
+                background: "var(--dm-surface-tint)",
+                lineHeight: 1.5,
+              }}
+            >
+              পাসওয়ার্ড নোট: নিরাপত্তার কারণে অন্যের পাসওয়ার্ড সরাসরি পরিবর্তন
+              করা যায় না। স্টাফ নিজে “আরও → নিজের পাসওয়ার্ড পরিবর্তন” থেকে
+              পাসওয়ার্ড বদলাতে পারবেন, অথবা পাসওয়ার্ড ভুলে গেলে এই অ্যাকাউন্টটি
+              নিষ্ক্রিয় করে নতুন নম্বর দিয়ে স্টাফ অ্যাকাউন্ট তৈরি করুন।
+            </small>
+          )}
         </form>
       </ModalDialog>
 

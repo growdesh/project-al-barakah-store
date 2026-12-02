@@ -1,5 +1,15 @@
-import { initializeApp, type FirebaseApp } from "firebase/app";
-import { getAuth, type Auth } from "firebase/auth";
+import {
+  getApps,
+  initializeApp,
+  type FirebaseApp,
+  type FirebaseOptions,
+} from "firebase/app";
+import {
+  getAuth,
+  inMemoryPersistence,
+  setPersistence,
+  type Auth,
+} from "firebase/auth";
 import {
   doc,
   getDocFromServer,
@@ -24,7 +34,7 @@ const envApiKey = cleanEnv("VITE_FIREBASE_API_KEY");
 const envProjectId = cleanEnv("VITE_FIREBASE_PROJECT_ID");
 const hasEnvOverride = Boolean(envApiKey && envProjectId);
 
-const firebaseConfig = hasEnvOverride
+export const firebaseConfig: FirebaseOptions = hasEnvOverride
   ? {
       apiKey: envApiKey,
       authDomain: cleanEnv("VITE_FIREBASE_AUTH_DOMAIN"),
@@ -43,7 +53,7 @@ const firebaseConfig = hasEnvOverride
     };
 
 const envDatabaseId = cleanEnv("VITE_FIREBASE_DATABASE_ID");
-const firestoreDatabaseId: string | undefined = hasEnvOverride
+export const firestoreDatabaseId: string | undefined = hasEnvOverride
   ? envDatabaseId ||
     (firebaseConfig.projectId === defaultAppletConfig.projectId
       ? defaultAppletConfig.firestoreDatabaseId || undefined
@@ -52,6 +62,26 @@ const firestoreDatabaseId: string | undefined = hasEnvOverride
 
 export const app: FirebaseApp = initializeApp(firebaseConfig);
 export const auth: Auth = getAuth(app);
+
+const STAFF_CREATOR_APP_NAME = "staff-creator";
+
+/**
+ * Returns an isolated secondary Firebase Auth instance so Admin can create
+ * new staff accounts via createUserWithEmailAndPassword without affecting
+ * or signing out the primary Admin session.
+ */
+export async function getSecondaryStaffAuth(): Promise<Auth> {
+  const existing = getApps().find((a) => a.name === STAFF_CREATOR_APP_NAME);
+  const secondaryApp =
+    existing ?? initializeApp(firebaseConfig, STAFF_CREATOR_APP_NAME);
+  const secondaryAuth = getAuth(secondaryApp);
+  try {
+    await setPersistence(secondaryAuth, inMemoryPersistence);
+  } catch {
+    // Ignore persistence setup error in non-browser environments (Node/tsx)
+  }
+  return secondaryAuth;
+}
 
 // Online-only Firestore: memory-only cache (no IndexedDB offline persistence)
 // with auto-detected long polling so connections succeed behind proxies,

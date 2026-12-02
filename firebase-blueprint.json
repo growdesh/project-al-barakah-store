@@ -14,19 +14,19 @@
     },
     "User": {
       "title": "User",
-      "description": "Application user account authenticated by mobile number and salted SHA-256 password hash.",
+      "description": "Application user role profile linked to Firebase Authentication (Email/Password via hidden mobile-number domain).",
       "type": "object",
       "properties": {
         "id": { "type": "string", "maxLength": 128 },
+        "uid": { "type": "string", "maxLength": 128 },
         "name": { "type": "string", "maxLength": 120 },
         "phone": { "type": "string", "maxLength": 20 },
         "role": { "type": "string", "enum": ["admin", "staff"] },
-        "passwordHash": { "type": "string", "maxLength": 200 },
         "active": { "type": "boolean" },
         "note": { "type": "string", "maxLength": 300 },
         "createdAt": { "type": "string", "format": "date-time" }
       },
-      "required": ["id", "name", "phone", "role", "passwordHash", "active", "createdAt"]
+      "required": ["id", "uid", "name", "phone", "role", "active", "createdAt"]
     },
     "Product": {
       "title": "Product",

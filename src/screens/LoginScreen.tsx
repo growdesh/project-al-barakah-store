@@ -2,6 +2,7 @@ import { AlertCircle, Eye, EyeOff } from "lucide-react";
 import { useRef, useState, type FormEvent } from "react";
 import { PWAInstallButton } from "../components/PWAInstallButton";
 import { useApp } from "../context/AppContext";
+import { stripInternalDomain } from "../lib/authHelpers";
 import { normalizePhone } from "../lib/format";
 
 function syncFieldAria(el: HTMLInputElement | null) {
@@ -53,7 +54,7 @@ export function LoginScreen() {
     } catch (err) {
       setError(
         err instanceof Error
-          ? err.message
+          ? stripInternalDomain(err.message)
           : "মোবাইল নম্বর অথবা পাসওয়ার্ড সঠিক নয়",
       );
     } finally {

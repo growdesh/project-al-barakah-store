@@ -148,6 +148,10 @@ export interface SupplierUpdateInput {
 }
 
 export const api = {
+  onAuthChange(callback: (uid: string | null) => void): () => void {
+    return firestoreStore.onAuthChange(callback);
+  },
+
   login(
     phone: string,
     password: string,
@@ -313,23 +317,12 @@ export const api = {
     id: string,
     body: {
       name?: string;
-      phone?: string;
-      password?: string;
       active?: boolean;
       note?: string;
     },
   ): Promise<{ bootstrap: BootstrapPayload }> {
     return runStore(() =>
       firestoreStore.updateStaff(getStoredToken(), id, body),
-    );
-  },
-
-  changeStaffPassword(
-    id: string,
-    newPassword: string,
-  ): Promise<{ bootstrap: BootstrapPayload }> {
-    return runStore(() =>
-      firestoreStore.changeStaffPassword(getStoredToken(), id, newPassword),
     );
   },
 
@@ -346,7 +339,6 @@ export const api = {
   updateSettings(body: {
     store?: Partial<StoreProfile>;
     settings?: Partial<StoreSettings>;
-    adminPassword?: string;
   }): Promise<{ bootstrap: BootstrapPayload }> {
     return runStore(() =>
       firestoreStore.updateSettings(getStoredToken(), body),
