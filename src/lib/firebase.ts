@@ -11,19 +11,27 @@ import {
 import defaultAppletConfig from "../../firebase-applet-config.json";
 
 const env = (import.meta.env ?? {}) as Record<string, string | undefined>;
-const hasEnvOverride = Boolean(
-  env.VITE_FIREBASE_API_KEY && env.VITE_FIREBASE_PROJECT_ID,
-);
+
+function cleanEnv(key: string): string {
+  const raw = (env[key] ?? "").trim();
+  if (!raw || (raw.startsWith("<") && raw.endsWith(">"))) {
+    return "";
+  }
+  return raw;
+}
+
+const envApiKey = cleanEnv("VITE_FIREBASE_API_KEY");
+const envProjectId = cleanEnv("VITE_FIREBASE_PROJECT_ID");
+const hasEnvOverride = Boolean(envApiKey && envProjectId);
 
 const firebaseConfig = hasEnvOverride
   ? {
-      apiKey: env.VITE_FIREBASE_API_KEY as string,
-      authDomain: (env.VITE_FIREBASE_AUTH_DOMAIN as string) || "",
-      projectId: env.VITE_FIREBASE_PROJECT_ID as string,
-      storageBucket: (env.VITE_FIREBASE_STORAGE_BUCKET as string) || "",
-      messagingSenderId:
-        (env.VITE_FIREBASE_MESSAGING_SENDER_ID as string) || "",
-      appId: (env.VITE_FIREBASE_APP_ID as string) || "",
+      apiKey: envApiKey,
+      authDomain: cleanEnv("VITE_FIREBASE_AUTH_DOMAIN"),
+      projectId: envProjectId,
+      storageBucket: cleanEnv("VITE_FIREBASE_STORAGE_BUCKET"),
+      messagingSenderId: cleanEnv("VITE_FIREBASE_MESSAGING_SENDER_ID"),
+      appId: cleanEnv("VITE_FIREBASE_APP_ID"),
     }
   : {
       apiKey: defaultAppletConfig.apiKey,
@@ -34,17 +42,26 @@ const firebaseConfig = hasEnvOverride
       appId: defaultAppletConfig.appId,
     };
 
+const envDatabaseId = cleanEnv("VITE_FIREBASE_DATABASE_ID");
 const firestoreDatabaseId: string | undefined = hasEnvOverride
-  ? (env.VITE_FIREBASE_DATABASE_ID as string | undefined) || undefined
+  ? envDatabaseId ||
+    (firebaseConfig.projectId === defaultAppletConfig.projectId
+      ? defaultAppletConfig.firestoreDatabaseId || undefined
+      : undefined)
   : defaultAppletConfig.firestoreDatabaseId || undefined;
 
 export const app: FirebaseApp = initializeApp(firebaseConfig);
 export const auth: Auth = getAuth(app);
 
 // Online-only Firestore: memory-only cache (no IndexedDB offline persistence)
+// with auto-detected long polling so connections succeed behind proxies,
+// firewalls, sandboxed iframes, and restrictive mobile ISPs.
 function createFirestoreInstance(): Firestore {
   try {
-    const settings = { localCache: memoryLocalCache() };
+    const settings = {
+      localCache: memoryLocalCache(),
+      experimentalAutoDetectLongPolling: true,
+    };
     return firestoreDatabaseId
       ? initializeFirestore(app, settings, firestoreDatabaseId)
       : initializeFirestore(app, settings);
@@ -56,6 +73,26 @@ function createFirestoreInstance(): Firestore {
 }
 
 export const db: Firestore = createFirestoreInstance();
+
+export function isOfflineOrNetworkError(error: unknown): boolean {
+  if (!error || typeof error !== "object") return false;
+  const code =
+    "code" in error && typeof (error as { code?: unknown }).code === "string"
+      ? (error as { code: string }).code.toLowerCase()
+      : "";
+  const message =
+    error instanceof Error
+      ? error.message.toLowerCase()
+      : String(error).toLowerCase();
+  return (
+    code === "unavailable" ||
+    code === "deadline-exceeded" ||
+    message.includes("the client is offline") ||
+    message.includes("could not reach cloud firestore") ||
+    message.includes("unavailable") ||
+    message.includes("network")
+  );
+}
 
 export enum OperationType {
   CREATE = "create",
@@ -117,12 +154,7 @@ export async function checkServerConnection(): Promise<boolean> {
     await getDocFromServer(doc(db, "meta", "store"));
     return true;
   } catch (error) {
-    if (
-      error instanceof Error &&
-      (error.message.includes("the client is offline") ||
-        error.message.includes("unavailable") ||
-        error.message.includes("network"))
-    ) {
+    if (isOfflineOrNetworkError(error)) {
       return false;
     }
     return typeof navigator === "undefined" ? true : navigator.onLine;
@@ -130,6 +162,9 @@ export async function checkServerConnection(): Promise<boolean> {
 }
 
 async function testConnection(): Promise<void> {
+  if (typeof navigator !== "undefined" && !navigator.onLine) {
+    return;
+  }
   try {
     await getDocFromServer(doc(db, "test", "connection"));
   } catch (error) {

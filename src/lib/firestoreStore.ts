@@ -33,7 +33,12 @@ import type {
   UserRole,
 } from "../types";
 import { hashPassword, verifyPassword } from "./crypto";
-import { db, handleFirestoreError, OperationType } from "./firebase";
+import {
+  db,
+  handleFirestoreError,
+  isOfflineOrNetworkError,
+  OperationType,
+} from "./firebase";
 import { formatDateBn, toEnDigits } from "./format";
 import { computeStaffPerformance, normalizePhoneDigits } from "./handoverCalc";
 
@@ -294,19 +299,43 @@ function buildBootstrapPayload(
   };
 }
 
+function handleStoreFirestoreError(
+  error: unknown,
+  operationType: OperationType,
+  path: string,
+): never {
+  if (error instanceof StoreError) throw error;
+  if (isOfflineOrNetworkError(error)) {
+    throw new StoreError(
+      503,
+      "সার্ভারের সাথে সংযোগ স্থাপন করা যাচ্ছে না। আপনার ইন্টারনেট সংযোগ পরীক্ষা করে আবার চেষ্টা করুন।",
+    );
+  }
+  handleFirestoreError(error, operationType, path);
+}
+
 let seedPromise: Promise<void> | null = null;
 
 export function ensureInitialSeed(): Promise<void> {
   if (seedPromise) return seedPromise;
   seedPromise = (async () => {
+    let usersSnap;
+    let metaSnap;
     try {
-      const usersSnap = await getDocs(query(collection(db, "users"), limit(1)));
-      const metaSnap = await getDoc(doc(db, "meta", "store"));
+      [usersSnap, metaSnap] = await Promise.all([
+        getDocs(query(collection(db, "users"), limit(1))),
+        getDoc(doc(db, "meta", "store")),
+      ]);
+    } catch (error) {
+      seedPromise = null;
+      handleStoreFirestoreError(error, OperationType.GET, "users");
+    }
 
-      const needsUsers = usersSnap.empty;
-      const needsMeta = !metaSnap.exists();
-      if (!needsUsers && !needsMeta) return;
+    const needsUsers = usersSnap.empty;
+    const needsMeta = !metaSnap.exists();
+    if (!needsUsers && !needsMeta) return;
 
+    try {
       const batch = writeBatch(db);
       const nowIso = new Date().toISOString();
 
@@ -367,7 +396,7 @@ export function ensureInitialSeed(): Promise<void> {
       await batch.commit();
     } catch (error) {
       seedPromise = null;
-      handleFirestoreError(error, OperationType.WRITE, "users");
+      handleStoreFirestoreError(error, OperationType.WRITE, "users");
     }
   })();
   return seedPromise;
@@ -381,7 +410,7 @@ async function getCurrentUserOrThrow(userId: string | null): Promise<StoredUserR
   try {
     snap = await getDoc(doc(db, "users", userId));
   } catch (error) {
-    handleFirestoreError(error, OperationType.GET, `users/${userId}`);
+    handleStoreFirestoreError(error, OperationType.GET, `users/${userId}`);
   }
   if (!snap.exists()) {
     throw new StoreError(401, "সেশন মেয়াদ শেষ হয়েছে, আবার লগইন করুন");
@@ -447,18 +476,13 @@ async function fetchRawState(isAdmin: boolean): Promise<RawSnapshotState> {
       handovers: handoversSnap.docs.map((d) => d.data() as StaffHandover),
     };
   } catch (error) {
-    handleFirestoreError(error, OperationType.GET, "bootstrap");
+    handleStoreFirestoreError(error, OperationType.GET, "bootstrap");
   }
 }
 
 function wrapFirestoreFailure(error: unknown): never {
   if (error instanceof StoreError) throw error;
-  if (
-    error instanceof Error &&
-    (error.message.includes("Failed to get document because the client is offline") ||
-      error.message.includes("client is offline") ||
-      error.message.includes("unavailable"))
-  ) {
+  if (isOfflineOrNetworkError(error)) {
     throw new StoreError(
       503,
       "ইন্টারনেট সংযোগ না থাকায় এই ট্রানজ্যাকশন সম্পন্ন করা যায়নি। অনলাইনে এসে আবার চেষ্টা করুন।",
@@ -489,7 +513,7 @@ export const firestoreStore = {
         query(collection(db, "users"), where("phone", "==", phone)),
       );
     } catch (error) {
-      handleFirestoreError(error, OperationType.LIST, "users");
+      handleStoreFirestoreError(error, OperationType.LIST, "users");
     }
 
     let matched: StoredUserRecord | null = null;
@@ -507,7 +531,7 @@ export const firestoreStore = {
           }
         }
       } catch (error) {
-        handleFirestoreError(error, OperationType.LIST, "users");
+        handleStoreFirestoreError(error, OperationType.LIST, "users");
       }
     }
 
@@ -601,6 +625,14 @@ export const firestoreStore = {
     };
 
     const handleSnapError = (path: string) => (error: unknown) => {
+      if (isOfflineOrNetworkError(error)) {
+        onError?.(
+          new Error(
+            "সার্ভারের সাথে সংযোগ সাময়িকভাবে বিচ্ছিন্ন হয়েছে। ইন্টারনেট সংযোগ পরীক্ষা করুন।",
+          ),
+        );
+        return;
+      }
       try {
         handleFirestoreError(error, OperationType.GET, path);
       } catch (wrapped) {
@@ -1257,7 +1289,7 @@ export const firestoreStore = {
     try {
       await setDoc(doc(db, "customers", id), customer);
     } catch (error) {
-      handleFirestoreError(error, OperationType.CREATE, `customers/${id}`);
+      handleStoreFirestoreError(error, OperationType.CREATE, `customers/${id}`);
     }
 
     const bootstrap = await this.bootstrap(userId);
@@ -1316,7 +1348,7 @@ export const firestoreStore = {
     try {
       await batch.commit();
     } catch (error) {
-      handleFirestoreError(error, OperationType.UPDATE, `customers/${customerId}`);
+      handleStoreFirestoreError(error, OperationType.UPDATE, `customers/${customerId}`);
     }
 
     const bootstrap = await this.bootstrap(userId);
@@ -1346,7 +1378,7 @@ export const firestoreStore = {
     try {
       await deleteDoc(custRef);
     } catch (error) {
-      handleFirestoreError(error, OperationType.DELETE, `customers/${customerId}`);
+      handleStoreFirestoreError(error, OperationType.DELETE, `customers/${customerId}`);
     }
 
     const bootstrap = await this.bootstrap(userId);
@@ -1438,7 +1470,7 @@ export const firestoreStore = {
     try {
       await setDoc(doc(db, "products", id), product);
     } catch (error) {
-      handleFirestoreError(error, OperationType.CREATE, `products/${id}`);
+      handleStoreFirestoreError(error, OperationType.CREATE, `products/${id}`);
     }
 
     const bootstrap = await this.bootstrap(userId);
@@ -1530,7 +1562,7 @@ export const firestoreStore = {
     try {
       await setDoc(doc(db, "products", productId), product);
     } catch (error) {
-      handleFirestoreError(error, OperationType.UPDATE, `products/${productId}`);
+      handleStoreFirestoreError(error, OperationType.UPDATE, `products/${productId}`);
     }
 
     const bootstrap = await this.bootstrap(userId);
@@ -1604,7 +1636,7 @@ export const firestoreStore = {
     try {
       await deleteDoc(ref);
     } catch (error) {
-      handleFirestoreError(error, OperationType.DELETE, `products/${productId}`);
+      handleStoreFirestoreError(error, OperationType.DELETE, `products/${productId}`);
     }
     const bootstrap = await this.bootstrap(userId);
     return { bootstrap };
@@ -1840,7 +1872,7 @@ export const firestoreStore = {
     try {
       await setDoc(doc(db, "suppliers", id), supplier);
     } catch (error) {
-      handleFirestoreError(error, OperationType.CREATE, `suppliers/${id}`);
+      handleStoreFirestoreError(error, OperationType.CREATE, `suppliers/${id}`);
     }
 
     const bootstrap = await this.bootstrap(userId);
@@ -1893,7 +1925,7 @@ export const firestoreStore = {
     try {
       await batch.commit();
     } catch (error) {
-      handleFirestoreError(error, OperationType.UPDATE, `suppliers/${supplierId}`);
+      handleStoreFirestoreError(error, OperationType.UPDATE, `suppliers/${supplierId}`);
     }
 
     const bootstrap = await this.bootstrap(userId);
@@ -2009,7 +2041,7 @@ export const firestoreStore = {
     try {
       await setDoc(doc(db, "ledger", id), entry);
     } catch (error) {
-      handleFirestoreError(error, OperationType.CREATE, `ledger/${id}`);
+      handleStoreFirestoreError(error, OperationType.CREATE, `ledger/${id}`);
     }
 
     const bootstrap = await this.bootstrap(userId);
@@ -2094,7 +2126,7 @@ export const firestoreStore = {
     try {
       await setDoc(doc(db, "users", id), newStaff);
     } catch (error) {
-      handleFirestoreError(error, OperationType.CREATE, `users/${id}`);
+      handleStoreFirestoreError(error, OperationType.CREATE, `users/${id}`);
     }
 
     const bootstrap = await this.bootstrap(userId);
@@ -2198,7 +2230,7 @@ export const firestoreStore = {
     try {
       await batch.commit();
     } catch (error) {
-      handleFirestoreError(error, OperationType.UPDATE, `users/${targetId}`);
+      handleStoreFirestoreError(error, OperationType.UPDATE, `users/${targetId}`);
     }
 
     const bootstrap = await this.bootstrap(userId);
@@ -2228,7 +2260,7 @@ export const firestoreStore = {
     try {
       await updateDoc(targetRef, { passwordHash });
     } catch (error) {
-      handleFirestoreError(
+      handleStoreFirestoreError(
         error,
         OperationType.UPDATE,
         `users/${targetStaffId}`,
@@ -2264,7 +2296,7 @@ export const firestoreStore = {
     try {
       await updateDoc(doc(db, "users", user.id), { passwordHash });
     } catch (error) {
-      handleFirestoreError(error, OperationType.UPDATE, `users/${user.id}`);
+      handleStoreFirestoreError(error, OperationType.UPDATE, `users/${user.id}`);
     }
   },
 
@@ -2346,7 +2378,7 @@ export const firestoreStore = {
     try {
       await batch.commit();
     } catch (error) {
-      handleFirestoreError(error, OperationType.UPDATE, "meta/store");
+      handleStoreFirestoreError(error, OperationType.UPDATE, "meta/store");
     }
 
     const bootstrap = await this.bootstrap(userId);
