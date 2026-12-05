@@ -15,11 +15,12 @@ import {
   useState,
   type FormEvent,
 } from "react";
+import { DateField } from "../components/DateField";
 import { ModalDialog } from "../components/ModalDialog";
 import { useApp } from "../context/AppContext";
 import {
-  formatDateBn,
   formatMoneyBn,
+  getTodayDateKey,
   normalizePhone,
   parseAmountInput,
   toBn,
@@ -68,6 +69,7 @@ export function TradeScreen({ kind }: { kind: "sale" | "purchase" }) {
   const [payMode, setPayMode] = useState<"full" | "partial" | "due">("full");
   const [partialPaidInput, setPartialPaidInput] = useState<string>("0");
   const [noteInput, setNoteInput] = useState<string>("");
+  const [entryDate, setEntryDate] = useState<string>(() => getTodayDateKey());
   const [submitting, setSubmitting] = useState<boolean>(false);
 
   // Modals
@@ -371,6 +373,7 @@ export function TradeScreen({ kind }: { kind: "sale" | "purchase" }) {
       if (isSale) {
         await createSale({
           customerId: selectedPartyId,
+          date: entryDate,
           items,
           discount: discountVal,
           paid: paidAmount,
@@ -380,6 +383,7 @@ export function TradeScreen({ kind }: { kind: "sale" | "purchase" }) {
       } else {
         await createPurchase({
           supplierId: selectedPartyId,
+          date: entryDate,
           items,
           discount: discountVal,
           paid: paidAmount,
@@ -494,8 +498,6 @@ export function TradeScreen({ kind }: { kind: "sale" | "purchase" }) {
       setPrdSubmitting(false);
     }
   };
-
-  const todayLabel = useMemo(() => formatDateBn(new Date().toISOString()), []);
 
   if (!user || !data) return null;
 
@@ -1088,18 +1090,13 @@ export function TradeScreen({ kind }: { kind: "sale" | "purchase" }) {
               />
             </div>
 
-            <div
-              style={{
-                display: "flex",
-                justifyContent: "space-between",
-                alignItems: "center",
-                fontSize: 12.5,
-                color: "var(--dm-muted)",
-              }}
-            >
-              <span>তারিখ</span>
-              <strong style={{ color: "var(--dm-ink)" }}>{todayLabel}</strong>
-            </div>
+            <DateField
+              id="dm-pos-date"
+              label={isSale ? "বিক্রয়ের তারিখ" : "ক্রয়ের তারিখ"}
+              value={entryDate}
+              onChange={setEntryDate}
+              compact
+            />
 
             <button
               type="button"

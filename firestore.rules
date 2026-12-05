@@ -113,7 +113,8 @@ service cloud.firestore {
         && data.keys().hasOnly([
           'id', 'number', 'date', 'customerId', 'customerName', 'customerMobile',
           'staffId', 'staffName', 'items', 'itemsCount', 'subTotal', 'discount',
-          'total', 'initialPaid', 'paid', 'due', 'status', 'note'
+          'total', 'initialPaid', 'paid', 'due', 'status', 'note',
+          'cancelledAt', 'cancelledBy', 'cancelledByName', 'cancelReason'
         ])
         && data.id == invoiceId
         && data.number is string && data.number.size() >= 1 && data.number.size() <= 64
@@ -131,8 +132,12 @@ service cloud.firestore {
         && data.initialPaid is number && data.initialPaid >= 0
         && data.paid is number && data.paid >= 0
         && data.due is number && data.due >= 0
-        && data.status in ['paid', 'partial', 'due']
-        && optStr(data, 'note', 500);
+        && data.status in ['paid', 'partial', 'due', 'cancelled']
+        && optStr(data, 'note', 500)
+        && optStr(data, 'cancelledAt', 64)
+        && optStr(data, 'cancelledBy', 128)
+        && optStr(data, 'cancelledByName', 120)
+        && optStr(data, 'cancelReason', 500);
     }
 
     function isValidPurchase(data, purchaseId) {
@@ -296,16 +301,20 @@ service cloud.firestore {
       allow create: if isActiveUser()
         && isValidId(invoiceId)
         && isValidInvoice(request.resource.data, invoiceId)
+        && request.resource.data.status in ['paid', 'partial', 'due']
         && request.resource.data.staffId == request.auth.uid;
       allow update: if isValidId(invoiceId)
         && isValidInvoice(request.resource.data, invoiceId)
         && request.resource.data.staffId == resource.data.staffId
-        && request.resource.data.initialPaid == resource.data.initialPaid
+        && request.resource.data.number == resource.data.number
         && (
           isAdmin()
           || (
             isActiveUser()
             && resource.data.staffId == request.auth.uid
+            && resource.data.status != 'cancelled'
+            && request.resource.data.status in ['paid', 'partial', 'due']
+            && request.resource.data.initialPaid == resource.data.initialPaid
             && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['paid', 'due', 'status'])
           )
         );

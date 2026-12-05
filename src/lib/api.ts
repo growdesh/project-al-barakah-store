@@ -70,14 +70,25 @@ async function runStore<T>(
 
 export interface SaleCreateInput {
   customerId: string;
+  date?: string;
   items: Array<{ productId: string; qty: number; rate?: number }>;
   discount?: number;
   paid: number;
   note?: string;
 }
 
+export interface SaleUpdateInput {
+  customerId: string;
+  date?: string;
+  items: Array<{ productId: string; qty: number; rate?: number }>;
+  discount?: number;
+  initialPaid: number;
+  note?: string;
+}
+
 export interface CollectionCreateInput {
   customerId: string;
+  date?: string;
   amount: number;
   invoiceId?: string;
   note?: string;
@@ -128,6 +139,7 @@ export interface ProductUpdateInput {
 
 export interface PurchaseCreateInput {
   supplierId: string;
+  date?: string;
   items: Array<{ productId: string; qty: number; rate?: number }>;
   discount?: number;
   paid: number;
@@ -189,6 +201,24 @@ export const api = {
     body: SaleCreateInput,
   ): Promise<{ invoice: SaleInvoice; bootstrap: BootstrapPayload }> {
     return runStore(() => firestoreStore.createSale(getStoredToken(), body));
+  },
+
+  updateInvoice(
+    id: string,
+    body: SaleUpdateInput,
+  ): Promise<{ invoice: SaleInvoice; bootstrap: BootstrapPayload }> {
+    return runStore(() =>
+      firestoreStore.updateInvoice(getStoredToken(), id, body),
+    );
+  },
+
+  cancelInvoice(
+    id: string,
+    body?: { reason?: string },
+  ): Promise<{ invoice: SaleInvoice; bootstrap: BootstrapPayload }> {
+    return runStore(() =>
+      firestoreStore.cancelInvoice(getStoredToken(), id, body),
+    );
   },
 
   createCollection(
@@ -283,7 +313,7 @@ export const api = {
 
   paySupplier(
     id: string,
-    body: { amount: number; note?: string },
+    body: { amount: number; date?: string; note?: string },
   ): Promise<{ bootstrap: BootstrapPayload }> {
     return runStore(() =>
       firestoreStore.paySupplier(getStoredToken(), id, body),
@@ -295,6 +325,7 @@ export const api = {
     amount: number;
     direction: "in" | "out";
     kind: "expense" | "adjustment";
+    date?: string;
     note?: string;
   }): Promise<{ bootstrap: BootstrapPayload }> {
     return runStore(() => firestoreStore.createLedger(getStoredToken(), body));

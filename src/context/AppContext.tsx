@@ -21,6 +21,7 @@ import {
   type ProductUpdateInput,
   type PurchaseCreateInput,
   type SaleCreateInput,
+  type SaleUpdateInput,
   type SupplierCreateInput,
   type SupplierUpdateInput,
 } from "../lib/api";
@@ -51,6 +52,8 @@ export interface AppContextValue {
   logout: () => Promise<void>;
   refresh: () => Promise<BootstrapPayload>;
   createSale: (input: SaleCreateInput) => Promise<SaleInvoice>;
+  updateInvoice: (id: string, input: SaleUpdateInput) => Promise<SaleInvoice>;
+  cancelInvoice: (id: string, reason?: string) => Promise<SaleInvoice>;
   createCollection: (input: CollectionCreateInput) => Promise<DueCollection>;
   createHandover: (input: HandoverCreateInput) => Promise<StaffHandover>;
   createCustomer: (input: CustomerCreateInput) => Promise<Customer>;
@@ -68,13 +71,14 @@ export interface AppContextValue {
   updateSupplier: (id: string, input: SupplierUpdateInput) => Promise<Supplier>;
   paySupplier: (
     id: string,
-    input: { amount: number; note?: string },
+    input: { amount: number; date?: string; note?: string },
   ) => Promise<void>;
   createLedger: (input: {
     party: string;
     amount: number;
     direction: "in" | "out";
     kind: "expense" | "adjustment";
+    date?: string;
     note?: string;
   }) => Promise<void>;
   createStaff: (input: {
@@ -241,6 +245,26 @@ export function AppProvider({ children }: { children: ReactNode }) {
     [toast],
   );
 
+  const updateInvoice = useCallback(
+    async (id: string, input: SaleUpdateInput) => {
+      const res = await api.updateInvoice(id, input);
+      setData(res.bootstrap);
+      toast(`বিক্রয় চালান আপডেট হয়েছে (${res.invoice.number})`);
+      return res.invoice;
+    },
+    [toast],
+  );
+
+  const cancelInvoice = useCallback(
+    async (id: string, reason?: string) => {
+      const res = await api.cancelInvoice(id, reason ? { reason } : undefined);
+      setData(res.bootstrap);
+      toast(`অর্ডার বাতিল করা হয়েছে (${res.invoice.number})`);
+      return res.invoice;
+    },
+    [toast],
+  );
+
   const createCollection = useCallback(
     async (input: CollectionCreateInput) => {
       const res = await api.createCollection(input);
@@ -365,7 +389,10 @@ export function AppProvider({ children }: { children: ReactNode }) {
   );
 
   const paySupplier = useCallback(
-    async (id: string, input: { amount: number; note?: string }) => {
+    async (
+      id: string,
+      input: { amount: number; date?: string; note?: string },
+    ) => {
       const res = await api.paySupplier(id, input);
       setData(res.bootstrap);
       toast("সাপ্লায়ার বকেয়া পরিশোধ সম্পন্ন");
@@ -379,6 +406,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
       amount: number;
       direction: "in" | "out";
       kind: "expense" | "adjustment";
+      date?: string;
       note?: string;
     }) => {
       const res = await api.createLedger(input);
@@ -449,6 +477,8 @@ export function AppProvider({ children }: { children: ReactNode }) {
       logout,
       refresh,
       createSale,
+      updateInvoice,
+      cancelInvoice,
       createCollection,
       createHandover,
       createCustomer,
@@ -477,6 +507,8 @@ export function AppProvider({ children }: { children: ReactNode }) {
       logout,
       refresh,
       createSale,
+      updateInvoice,
+      cancelInvoice,
       createCollection,
       createHandover,
       createCustomer,

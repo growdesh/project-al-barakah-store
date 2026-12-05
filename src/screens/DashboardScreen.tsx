@@ -23,7 +23,9 @@ import {
   formatDateBn,
   formatMoneyBn,
   getGreetingBn,
+  getTodayDateKey,
   localDayKey,
+  shiftDateKey,
   toBn,
 } from "../lib/format";
 import { navigate } from "../lib/router";
@@ -45,19 +47,19 @@ function SalesTrendChart({ title, subtitle, invoices }: SalesTrendChartProps) {
     const countByDay = new Map<string, number>();
 
     for (const inv of invoices) {
+      if (inv.status === "cancelled") continue;
       const k = localDayKey(inv.date);
       byDay.set(k, (byDay.get(k) ?? 0) + inv.total);
       countByDay.set(k, (countByDay.get(k) ?? 0) + 1);
     }
 
-    const anchor = new Date();
+    const todayKey = getTodayDateKey();
     const weekPoints = Array.from({ length: 7 }, (_, idx) => {
-      const d = new Date(anchor);
-      d.setDate(anchor.getDate() - (6 - idx));
-      const key = localDayKey(d.toISOString());
+      const key = shiftDateKey(todayKey, -(6 - idx));
+      const weekdayIdx = new Date(`${key}T12:00:00Z`).getUTCDay();
       return {
-        label: weekdaysBn[d.getDay()],
-        fullLabel: formatDateBn(d.toISOString()),
+        label: weekdaysBn[weekdayIdx],
+        fullLabel: formatDateBn(key),
         value: byDay.get(key) ?? 0,
         count: countByDay.get(key) ?? 0,
       };
@@ -69,9 +71,7 @@ function SalesTrendChart({ title, subtitle, invoices }: SalesTrendChartProps) {
       const endOffset = (3 - bucket) * 7;
       const startOffset = endOffset + 6;
       for (let back = startOffset; back >= endOffset; back--) {
-        const d = new Date(anchor);
-        d.setDate(anchor.getDate() - back);
-        const key = localDayKey(d.toISOString());
+        const key = shiftDateKey(todayKey, -back);
         sum += byDay.get(key) ?? 0;
         count += countByDay.get(key) ?? 0;
       }
@@ -356,8 +356,11 @@ export function DashboardScreen() {
       };
     }
 
-    const totalSales = data.invoices.reduce((sum, inv) => sum + inv.total, 0);
-    const saleCash = data.invoices.reduce(
+    const activeInvoices = data.invoices.filter(
+      (inv) => inv.status !== "cancelled",
+    );
+    const totalSales = activeInvoices.reduce((sum, inv) => sum + inv.total, 0);
+    const saleCash = activeInvoices.reduce(
       (sum, inv) => sum + inv.initialPaid,
       0,
     );
@@ -376,7 +379,7 @@ export function DashboardScreen() {
     const staffOnly = data.staff.filter((s) => s.role === "staff");
     const activeStaffCount = staffOnly.filter((s) => s.active).length;
 
-    const todayInvoices = data.invoices.filter(
+    const todayInvoices = activeInvoices.filter(
       (inv) => localDayKey(inv.date) === todayKey,
     );
     const todayCollections = data.collections.filter(
@@ -405,6 +408,7 @@ export function DashboardScreen() {
     );
 
     return {
+      activeInvoiceCount: activeInvoices.length,
       totalSales,
       totalCashReceived,
       totalDue,
@@ -422,6 +426,7 @@ export function DashboardScreen() {
   const staffStats = useMemo(() => {
     if (!data) {
       return {
+        activeInvoiceCount: 0,
         myTotalSales: 0,
         myTotalCash: 0,
         myCollectionsTotal: 0,
@@ -433,11 +438,14 @@ export function DashboardScreen() {
       };
     }
 
-    const myTotalSales = data.invoices.reduce(
+    const activeInvoices = data.invoices.filter(
+      (inv) => inv.status !== "cancelled",
+    );
+    const myTotalSales = activeInvoices.reduce(
       (sum, inv) => sum + inv.total,
       0,
     );
-    const mySaleCash = data.invoices.reduce(
+    const mySaleCash = activeInvoices.reduce(
       (sum, inv) => sum + inv.initialPaid,
       0,
     );
@@ -454,14 +462,14 @@ export function DashboardScreen() {
       0,
       Math.round((myTotalCash - myTotalHandedOver) * 100) / 100,
     );
-    const myOutstandingDue = data.invoices.reduce(
+    const myOutstandingDue = activeInvoices.reduce(
       (sum, inv) => sum + inv.due,
       0,
     );
-    const dueInvCount = data.invoices.filter((inv) => inv.due > 0).length;
+    const dueInvCount = activeInvoices.filter((inv) => inv.due > 0).length;
 
     const activityItems = [
-      ...data.invoices.map((inv) => ({
+      ...activeInvoices.map((inv) => ({
         key: `inv-${inv.id}`,
         kind: "বিক্রি" as const,
         title: `${inv.number} · ${inv.customerName}`,
@@ -488,6 +496,7 @@ export function DashboardScreen() {
       .slice(0, 5);
 
     return {
+      activeInvoiceCount: activeInvoices.length,
       myTotalSales,
       myTotalCash,
       myCollectionsTotal,
@@ -506,7 +515,7 @@ export function DashboardScreen() {
       {
         label: "আমার মোট বিক্রি",
         value: formatMoneyBn(staffStats.myTotalSales),
-        sub: `${toBn(data.invoices.length)}টি চালান`,
+        sub: `${toBn(staffStats.activeInvoiceCount)}টি চালান`,
         to: "/sales",
         icon: ShoppingCart,
         tone: "emerald",
@@ -830,7 +839,7 @@ export function DashboardScreen() {
     {
       label: "মোট বিক্রি",
       value: formatMoneyBn(adminStats.totalSales),
-      sub: `${toBn(data.invoices.length)}টি চালান`,
+      sub: `${toBn(adminStats.activeInvoiceCount ?? 0)}টি চালান`,
       to: "/sales",
       icon: ShoppingCart,
       tone: "emerald",

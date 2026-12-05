@@ -17,7 +17,9 @@ import {
   formatDateBn,
   formatMoneyBn,
   formatNumberBn,
+  getTodayDateKey,
   localDayKey,
+  shiftDateKey,
   toBn,
 } from "../lib/format";
 import { navigate } from "../lib/router";
@@ -53,18 +55,20 @@ const PERIOD_LABELS: Record<PeriodKey, string> = {
 
 function isInPeriod(iso: string, period: PeriodKey): boolean {
   if (period === "all") return true;
-  const date = new Date(iso);
-  if (Number.isNaN(date.getTime())) return true;
+  const dayKey = localDayKey(iso);
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(dayKey)) return true;
+  const todayKey = getTodayDateKey();
   if (period === "today") {
-    return localDayKey(iso) === localDayKey(new Date().toISOString());
+    return dayKey === todayKey;
   }
-  const cutoff = new Date();
-  cutoff.setHours(0, 0, 0, 0);
-  cutoff.setDate(cutoff.getDate() - (period === "week" ? 6 : 29));
-  return date >= cutoff;
+  const startKey = shiftDateKey(todayKey, period === "week" ? -6 : -29);
+  return dayKey >= startKey && dayKey <= todayKey;
 }
 
 function invoiceBadge(status: InvoiceStatus) {
+  if (status === "cancelled") {
+    return { label: "বাতিল", cls: "dm-badge dm-badge-slate" };
+  }
   if (status === "paid") {
     return { label: "পরিশোধিত", cls: "dm-badge dm-badge-emerald" };
   }
@@ -99,7 +103,10 @@ export function ReportsScreen() {
       };
     }
     const ownInvoices = data.invoices.filter(
-      (inv) => inv.staffId === user.id && isInPeriod(inv.date, period),
+      (inv) =>
+        inv.status !== "cancelled" &&
+        inv.staffId === user.id &&
+        isInPeriod(inv.date, period),
     );
     const ownCollections = data.collections.filter(
       (col) => col.staffId === user.id && isInPeriod(col.date, period),
@@ -156,8 +163,8 @@ export function ReportsScreen() {
       };
     }
 
-    const filteredInvoices = data.invoices.filter((i) =>
-      isInPeriod(i.date, period),
+    const filteredInvoices = data.invoices.filter(
+      (i) => i.status !== "cancelled" && isInPeriod(i.date, period),
     );
     const filteredCollections = data.collections.filter((c) =>
       isInPeriod(c.date, period),

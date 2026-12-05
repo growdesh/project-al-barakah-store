@@ -9,11 +9,13 @@ import {
   Wallet,
 } from "lucide-react";
 import { useId, useMemo, useState, type FormEvent } from "react";
+import { DateField } from "../components/DateField";
 import { ModalDialog } from "../components/ModalDialog";
 import { useApp } from "../context/AppContext";
 import {
   formatDateBn,
   formatMoneyBn,
+  getTodayDateKey,
   parseAmountInput,
   toBn,
 } from "../lib/format";
@@ -59,6 +61,7 @@ export function CashBookScreen() {
   const [expenseOpen, setExpenseOpen] = useState<boolean>(false);
   const [expParty, setExpParty] = useState<string>("");
   const [expAmount, setExpAmount] = useState<string>("");
+  const [expDate, setExpDate] = useState<string>(() => getTodayDateKey());
   const [expNote, setExpNote] = useState<string>("");
   const [expError, setExpError] = useState<string | null>(null);
   const [expSaving, setExpSaving] = useState<boolean>(false);
@@ -68,6 +71,7 @@ export function CashBookScreen() {
   const [adjDirection, setAdjDirection] = useState<"in" | "out">("in");
   const [adjParty, setAdjParty] = useState<string>("");
   const [adjAmount, setAdjAmount] = useState<string>("");
+  const [adjDate, setAdjDate] = useState<string>(() => getTodayDateKey());
   const [adjNote, setAdjNote] = useState<string>("");
   const [adjError, setAdjError] = useState<string | null>(null);
   const [adjSaving, setAdjSaving] = useState<boolean>(false);
@@ -134,6 +138,7 @@ export function CashBookScreen() {
   const openExpenseModal = () => {
     setExpParty("");
     setExpAmount("");
+    setExpDate(getTodayDateKey());
     setExpNote("");
     setExpError(null);
     setExpenseOpen(true);
@@ -162,6 +167,7 @@ export function CashBookScreen() {
         amount,
         direction: "out",
         kind: "expense",
+        date: expDate,
         ...(note ? { note } : {}),
       });
       setExpenseOpen(false);
@@ -178,6 +184,7 @@ export function CashBookScreen() {
     setAdjDirection("in");
     setAdjParty("");
     setAdjAmount("");
+    setAdjDate(getTodayDateKey());
     setAdjNote("");
     setAdjError(null);
     setAdjOpen(true);
@@ -206,6 +213,7 @@ export function CashBookScreen() {
         amount,
         direction: adjDirection,
         kind: "adjustment",
+        date: adjDate,
         ...(note ? { note } : {}),
       });
       setAdjOpen(false);
@@ -533,6 +541,13 @@ export function CashBookScreen() {
             />
           </div>
 
+          <DateField
+            id="cash-exp-date"
+            label="খরচের তারিখ"
+            value={expDate}
+            onChange={setExpDate}
+          />
+
           <div className="dm-field">
             <label htmlFor="cash-exp-note">নোট (ঐচ্ছিক)</label>
             <input
@@ -636,6 +651,13 @@ export function CashBookScreen() {
               className="dm-input"
             />
           </div>
+
+          <DateField
+            id="cash-adj-date"
+            label="তারিখ"
+            value={adjDate}
+            onChange={setAdjDate}
+          />
 
           <div className="dm-field">
             <label htmlFor="cash-adj-note">নোট (ঐচ্ছিক)</label>

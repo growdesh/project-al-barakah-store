@@ -40,12 +40,18 @@ export function normalizePhoneDigits(phone: unknown): string {
  */
 export function computeStaffPerformance(
   users: StaffUserSummary[],
-  invoices: Array<Pick<SaleInvoice, "staffId" | "total" | "initialPaid" | "due">>,
+  invoices: Array<
+    Pick<SaleInvoice, "staffId" | "total" | "initialPaid" | "due"> & {
+      status?: SaleInvoice["status"];
+    }
+  >,
   collections: Array<Pick<DueCollection, "staffId" | "amount">>,
   handovers: Array<Pick<StaffHandover, "staffId" | "amount">>,
 ): StaffPerformance[] {
   return users.map((u) => {
-    const userInvoices = invoices.filter((inv) => inv.staffId === u.id);
+    const userInvoices = invoices.filter(
+      (inv) => inv.staffId === u.id && inv.status !== "cancelled",
+    );
     const userCollections = collections.filter((col) => col.staffId === u.id);
     const userHandovers = handovers.filter((h) => h.staffId === u.id);
 

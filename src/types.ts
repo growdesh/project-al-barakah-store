@@ -1,6 +1,6 @@
 export type UserRole = "admin" | "staff";
 
-export type InvoiceStatus = "paid" | "partial" | "due";
+export type InvoiceStatus = "paid" | "partial" | "due" | "cancelled";
 
 export type CashLedgerKind =
   | "sale"
@@ -97,6 +97,10 @@ export interface SaleInvoice {
   due: number;
   status: InvoiceStatus;
   note?: string;
+  cancelledAt?: string;
+  cancelledBy?: string;
+  cancelledByName?: string;
+  cancelReason?: string;
 }
 
 export interface PurchaseInvoice {

@@ -15,11 +15,13 @@ import {
   useState,
   type FormEvent,
 } from "react";
+import { DateField } from "../components/DateField";
 import { ModalDialog } from "../components/ModalDialog";
 import { useApp } from "../context/AppContext";
 import {
   formatDateBn,
   formatMoneyBn,
+  getTodayDateKey,
   localDayKey,
   parseAmountInput,
   toBn,
@@ -38,6 +40,7 @@ export function CollectionsScreen() {
   const [selectedCustomerId, setSelectedCustomerId] = useState<string>("");
   const [selectedInvoiceId, setSelectedInvoiceId] = useState<string>("");
   const [amountInput, setAmountInput] = useState<string>("");
+  const [collectDate, setCollectDate] = useState<string>(() => getTodayDateKey());
   const [noteInput, setNoteInput] = useState<string>("");
   const [submitting, setSubmitting] = useState<boolean>(false);
 
@@ -68,7 +71,10 @@ export function CollectionsScreen() {
   const customerOpenInvoices = useMemo(() => {
     if (!selectedCustomerId) return [];
     return invoices.filter(
-      (inv) => inv.customerId === selectedCustomerId && inv.due > 0,
+      (inv) =>
+        inv.customerId === selectedCustomerId &&
+        inv.due > 0 &&
+        inv.status !== "cancelled",
     );
   }, [invoices, selectedCustomerId]);
 
@@ -128,6 +134,7 @@ export function CollectionsScreen() {
     setSelectedCustomerId(first?.id ?? "");
     setSelectedInvoiceId("");
     setAmountInput("");
+    setCollectDate(getTodayDateKey());
     setNoteInput("");
     setCollectOpen(true);
   };
@@ -154,6 +161,7 @@ export function CollectionsScreen() {
     try {
       await createCollection({
         customerId: selectedCustomer.id,
+        date: collectDate,
         amount,
         invoiceId: selectedInvoiceId || undefined,
         note: noteInput.trim() || undefined,
@@ -561,6 +569,13 @@ export function CollectionsScreen() {
                 )}
               </div>
             </div>
+
+            <DateField
+              id="dm-col-date"
+              label="আদায়ের তারিখ"
+              value={collectDate}
+              onChange={setCollectDate}
+            />
 
             <div className="dm-field">
               <label htmlFor="dm-col-note">নোট (ঐচ্ছিক)</label>

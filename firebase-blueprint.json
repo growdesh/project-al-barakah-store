@@ -96,8 +96,12 @@
         "initialPaid": { "type": "number" },
         "paid": { "type": "number" },
         "due": { "type": "number" },
-        "status": { "type": "string", "enum": ["paid", "partial", "due"] },
-        "note": { "type": "string", "maxLength": 500 }
+        "status": { "type": "string", "enum": ["paid", "partial", "due", "cancelled"] },
+        "note": { "type": "string", "maxLength": 500 },
+        "cancelledAt": { "type": "string", "format": "date-time" },
+        "cancelledBy": { "type": "string", "maxLength": 128 },
+        "cancelledByName": { "type": "string", "maxLength": 120 },
+        "cancelReason": { "type": "string", "maxLength": 500 }
       },
       "required": ["id", "number", "date", "customerId", "customerName", "staffId", "staffName", "items", "total", "initialPaid", "paid", "due", "status"]
     },

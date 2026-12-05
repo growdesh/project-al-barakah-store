@@ -10,11 +10,13 @@ import {
   Wallet,
 } from "lucide-react";
 import { useId, useMemo, useState, type FormEvent } from "react";
+import { DateField } from "../components/DateField";
 import { ModalDialog } from "../components/ModalDialog";
 import { useApp } from "../context/AppContext";
 import {
   formatDateBn,
   formatMoneyBn,
+  getTodayDateKey,
   normalizePhone,
   parseAmountInput,
   toBn,
@@ -522,6 +524,7 @@ export function SuppliersScreen() {
   // Pay Supplier Cash Modal
   const [payTarget, setPayTarget] = useState<Supplier | null>(null);
   const [payAmount, setPayAmount] = useState<string>("");
+  const [payDate, setPayDate] = useState<string>(() => getTodayDateKey());
   const [payNote, setPayNote] = useState<string>("");
   const [payError, setPayError] = useState<string | null>(null);
   const [paying, setPaying] = useState<boolean>(false);
@@ -669,6 +672,7 @@ export function SuppliersScreen() {
   const openPayModal = (sup: Supplier) => {
     setPayTarget(sup);
     setPayAmount(String(sup.due));
+    setPayDate(getTodayDateKey());
     setPayNote("");
     setPayError(null);
   };
@@ -692,6 +696,7 @@ export function SuppliersScreen() {
     try {
       await paySupplier(payTarget.id, {
         amount,
+        date: payDate,
         ...(payNote.trim() ? { note: payNote.trim() } : {}),
       });
       setPayTarget(null);
@@ -1185,6 +1190,13 @@ export function SuppliersScreen() {
                 className="dm-input"
               />
             </div>
+
+            <DateField
+              id="sup-pay-date"
+              label="পরিশোধের তারিখ"
+              value={payDate}
+              onChange={setPayDate}
+            />
 
             <div className="dm-field">
               <label htmlFor="sup-pay-note">নোট (ঐচ্ছিক)</label>

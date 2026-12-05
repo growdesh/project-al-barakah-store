@@ -54,8 +54,15 @@ import {
   isOfflineOrNetworkError,
   OperationType,
 } from "./firebase";
-import { formatDateBn, toEnDigits } from "./format";
+import { formatDateBn, resolveBusinessDateIso, toEnDigits } from "./format";
 import { computeStaffPerformance, normalizePhoneDigits } from "./handoverCalc";
+import {
+  buildSaleCancellationPlan,
+  buildSaleCorrectionPlan,
+  InvoiceCorrectionError,
+  type CorrectionProductSnapshot,
+  type SaleCorrectionInput,
+} from "./invoiceCorrection";
 
 export { computeStaffPerformance, normalizePhoneDigits };
 
@@ -773,6 +780,7 @@ export const firestoreStore = {
     userId: string | null,
     body: {
       customerId: string;
+      date?: string;
       items: Array<{ productId: string; qty: number; rate?: number }>;
       discount?: number;
       paid: number;
@@ -947,12 +955,13 @@ export const firestoreStore = {
         }
 
         const nowIso = new Date().toISOString();
+        const entryDateIso = resolveBusinessDateIso(body.date);
         const prefix = meta.settings?.invoicePrefix || "ABS";
         const invoiceId = makeId("inv");
         const invoice: StoredSaleInvoice = {
           id: invoiceId,
           number: nextSeqNumber(prefix, existingInvoiceNumbers),
-          date: nowIso,
+          date: entryDateIso,
           customerId,
           customerName,
           customerMobile,
@@ -977,7 +986,7 @@ export const firestoreStore = {
             const ledId = makeId("led");
             const ledgerEntry: CashLedgerEntry = {
               id: ledId,
-              date: nowIso,
+              date: entryDateIso,
               party: customerName,
               amount: paid,
               direction: "in",
@@ -1017,10 +1026,497 @@ export const firestoreStore = {
     }
   },
 
+  async updateInvoice(
+    userId: string | null,
+    invoiceId: string,
+    body: SaleCorrectionInput,
+  ): Promise<{ invoice: SaleInvoice; bootstrap: BootstrapPayload }> {
+    const user = await getCurrentUserOrThrow(userId);
+    requireAdmin(user);
+
+    const targetInvoiceId = String(invoiceId ?? "").trim();
+    if (!targetInvoiceId) {
+      throw new StoreError(400, "চালান নম্বর সঠিক নয়");
+    }
+
+    const itemsInput = Array.isArray(body.items) ? body.items : [];
+    const preInvoiceSnap = await getDoc(doc(db, "invoices", targetInvoiceId));
+    if (!preInvoiceSnap.exists()) {
+      throw new StoreError(404, "বিক্রয় চালান খুঁজে পাওয়া যায়নি");
+    }
+    const preInvoice = preInvoiceSnap.data() as StoredSaleInvoice;
+
+    // Single-field query avoids composite index requirements; filter kind in memory
+    const [linkedLedgersSnap, staffInvSnap, staffColSnap, staffHandSnap] =
+      await Promise.all([
+        getDocs(
+          query(collection(db, "ledger"), where("refId", "==", targetInvoiceId)),
+        ),
+        getDocs(
+          query(
+            collection(db, "invoices"),
+            where("staffId", "==", preInvoice.staffId),
+          ),
+        ),
+        getDocs(
+          query(
+            collection(db, "collections"),
+            where("staffId", "==", preInvoice.staffId),
+          ),
+        ),
+        getDocs(
+          query(
+            collection(db, "handovers"),
+            where("staffId", "==", preInvoice.staffId),
+          ),
+        ),
+      ]);
+
+    const linkedSaleLedgerIds = linkedLedgersSnap.docs
+      .filter((d) => (d.data() as CashLedgerEntry).kind === "sale")
+      .map((d) => d.id);
+
+    const candidateProductIds = Array.from(
+      new Set([
+        ...preInvoice.items.map((item) => item.productId).filter(Boolean),
+        ...itemsInput
+          .map((line) =>
+            typeof line?.productId === "string" ? line.productId.trim() : "",
+          )
+          .filter(Boolean),
+      ]),
+    );
+
+    const newCustomerId =
+      typeof body.customerId === "string" ? body.customerId.trim() : "";
+    const candidateCustomerIds = Array.from(
+      new Set(
+        [preInvoice.customerId, newCustomerId].filter(
+          (cid) => cid && cid !== "walk-in",
+        ),
+      ),
+    );
+
+    try {
+      const updatedInvoice = await runTransaction(db, async (tx) => {
+        // 1. Perform ALL reads before writes
+        const metaSnap = await tx.get(doc(db, "meta", "store"));
+        const meta = metaSnap.exists()
+          ? (metaSnap.data() as StoredMetaDoc)
+          : DEFAULT_META;
+
+        const invoiceRef = doc(db, "invoices", targetInvoiceId);
+        const invoiceSnap = await tx.get(invoiceRef);
+        if (!invoiceSnap.exists()) {
+          throw new StoreError(404, "বিক্রয় চালান খুঁজে পাওয়া যায়নি");
+        }
+        const oldInvoice = invoiceSnap.data() as StoredSaleInvoice;
+
+        const ownerSnap = await tx.get(doc(db, "users", oldInvoice.staffId));
+        const ownerRecord = ownerSnap.exists()
+          ? (ownerSnap.data() as StoredUserRecord)
+          : null;
+        const ownerRole: UserRole = ownerRecord?.role ?? "admin";
+
+        const customerSnaps = new Map<string, Customer>();
+        for (const cid of candidateCustomerIds) {
+          const cSnap = await tx.get(doc(db, "customers", cid));
+          if (cSnap.exists()) {
+            customerSnaps.set(cid, cSnap.data() as Customer);
+          }
+        }
+        if (
+          oldInvoice.customerId &&
+          oldInvoice.customerId !== "walk-in" &&
+          !customerSnaps.has(oldInvoice.customerId)
+        ) {
+          const oldCustSnap = await tx.get(
+            doc(db, "customers", oldInvoice.customerId),
+          );
+          if (oldCustSnap.exists()) {
+            customerSnaps.set(
+              oldInvoice.customerId,
+              oldCustSnap.data() as Customer,
+            );
+          }
+        }
+
+        const productsById = new Map<string, CorrectionProductSnapshot>();
+        for (const pid of candidateProductIds) {
+          const pSnap = await tx.get(doc(db, "products", pid));
+          if (pSnap.exists()) {
+            productsById.set(pid, pSnap.data() as StoredProduct);
+          }
+        }
+        for (const oldItem of oldInvoice.items) {
+          if (!productsById.has(oldItem.productId)) {
+            const pSnap = await tx.get(doc(db, "products", oldItem.productId));
+            if (pSnap.exists()) {
+              productsById.set(oldItem.productId, pSnap.data() as StoredProduct);
+            }
+          }
+        }
+
+        const activeSaleLedgerRefs: Array<ReturnType<typeof doc>> = [];
+        for (const ledId of linkedSaleLedgerIds) {
+          const ledRef = doc(db, "ledger", ledId);
+          const ledSnap = await tx.get(ledRef);
+          if (ledSnap.exists()) {
+            activeSaleLedgerRefs.push(ledRef);
+          }
+        }
+
+        const staffCashRef =
+          ownerRole === "staff"
+            ? doc(db, "staffCash", oldInvoice.staffId)
+            : null;
+        const staffCashSnap = staffCashRef ? await tx.get(staffCashRef) : null;
+
+        let currentStaffCashBalance = 0;
+        let currentStaffTotalHandedOver = 0;
+        if (ownerRole === "staff") {
+          if (staffCashSnap?.exists()) {
+            const state = staffCashSnap.data() as StaffCashState;
+            currentStaffCashBalance = round2(Number(state.cashBalance ?? 0));
+            currentStaffTotalHandedOver = round2(
+              Number(state.totalHandedOver ?? 0),
+            );
+          } else {
+            const saleCash = staffInvSnap.docs.reduce((s, d) => {
+              const inv = d.data() as StoredSaleInvoice;
+              if (inv.status === "cancelled") return s;
+              return s + Number(inv.initialPaid ?? 0);
+            }, 0);
+            const colCash = staffColSnap.docs.reduce(
+              (s, d) => s + Number((d.data() as DueCollection).amount ?? 0),
+              0,
+            );
+            const handed = staffHandSnap.docs.reduce(
+              (s, d) => s + Number((d.data() as StaffHandover).amount ?? 0),
+              0,
+            );
+            currentStaffTotalHandedOver = round2(handed);
+            currentStaffCashBalance = round2(
+              Math.max(0, saleCash + colCash - handed),
+            );
+          }
+        }
+
+        // 2. Compute deterministic reconciliation plan
+        let plan;
+        try {
+          plan = buildSaleCorrectionPlan({
+            oldInvoice,
+            input: {
+              customerId: newCustomerId,
+              date: body.date,
+              items: itemsInput.map((line) => ({
+                productId: line.productId,
+                qty: parseNum(line.qty),
+                ...(line.rate !== undefined && line.rate !== null
+                  ? { rate: parseNum(line.rate) }
+                  : {}),
+              })),
+              discount:
+                body.discount === undefined ? 0 : parseNum(body.discount),
+              initialPaid: parseNum(body.initialPaid),
+              note: body.note,
+            },
+            productsById,
+            allowNegativeStock: Boolean(meta.settings?.allowNegativeStock),
+            oldCustomer:
+              oldInvoice.customerId !== "walk-in"
+                ? (customerSnaps.get(oldInvoice.customerId) ?? null)
+                : null,
+            newCustomer:
+              newCustomerId !== "walk-in"
+                ? (customerSnaps.get(newCustomerId) ?? null)
+                : null,
+            ownerRole,
+            hasExistingSaleLedger: activeSaleLedgerRefs.length > 0,
+            currentStaffCashBalance,
+          });
+        } catch (err) {
+          if (err instanceof InvoiceCorrectionError) {
+            throw new StoreError(err.status, err.message);
+          }
+          throw err;
+        }
+
+        // 3. Apply all atomic writes
+        for (const op of plan.stockUpdates) {
+          tx.update(doc(db, "products", op.productId), {
+            stock: op.nextStock,
+          });
+        }
+
+        for (const op of plan.customerDueUpdates) {
+          tx.update(doc(db, "customers", op.customerId), {
+            due: op.nextDue,
+          });
+        }
+
+        tx.set(invoiceRef, plan.updatedInvoice);
+
+        if (plan.ledgerAction.type === "update" && activeSaleLedgerRefs[0]) {
+          tx.update(activeSaleLedgerRefs[0], {
+            amount: plan.ledgerAction.amount,
+            party: plan.ledgerAction.party,
+            date: plan.ledgerAction.date,
+            note: plan.ledgerAction.note,
+          });
+          for (let i = 1; i < activeSaleLedgerRefs.length; i += 1) {
+            tx.delete(activeSaleLedgerRefs[i]);
+          }
+        } else if (plan.ledgerAction.type === "create") {
+          const ledId = makeId("led");
+          const ledgerEntry: CashLedgerEntry = {
+            id: ledId,
+            date: plan.ledgerAction.date,
+            party: plan.ledgerAction.party,
+            amount: plan.ledgerAction.amount,
+            direction: "in",
+            kind: "sale",
+            category: "নগদ বিক্রি",
+            staffId: oldInvoice.staffId,
+            staffName: oldInvoice.staffName,
+            refId: oldInvoice.id,
+            note: plan.ledgerAction.note,
+          };
+          tx.set(doc(db, "ledger", ledId), ledgerEntry);
+        } else if (plan.ledgerAction.type === "delete") {
+          for (const ledRef of activeSaleLedgerRefs) {
+            tx.delete(ledRef);
+          }
+        }
+
+        if (plan.staffCashAction.type === "update" && staffCashRef) {
+          const nextCashState: StaffCashState = {
+            staffId: oldInvoice.staffId,
+            cashBalance: plan.staffCashAction.nextCashBalance,
+            totalHandedOver: currentStaffTotalHandedOver,
+            updatedAt: new Date().toISOString(),
+          };
+          tx.set(staffCashRef, nextCashState);
+        }
+
+        return plan.updatedInvoice;
+      });
+
+      const bootstrap = await this.bootstrap(userId);
+      return {
+        invoice: sanitizeInvoiceForRole(updatedInvoice, user.role),
+        bootstrap,
+      };
+    } catch (error) {
+      wrapFirestoreFailure(error);
+    }
+  },
+
+  async cancelInvoice(
+    userId: string | null,
+    invoiceId: string,
+    body?: { reason?: string },
+  ): Promise<{ invoice: SaleInvoice; bootstrap: BootstrapPayload }> {
+    const user = await getCurrentUserOrThrow(userId);
+    requireAdmin(user);
+
+    const targetInvoiceId = String(invoiceId ?? "").trim();
+    if (!targetInvoiceId) {
+      throw new StoreError(400, "চালান নম্বর সঠিক নয়");
+    }
+
+    const preInvoiceSnap = await getDoc(doc(db, "invoices", targetInvoiceId));
+    if (!preInvoiceSnap.exists()) {
+      throw new StoreError(404, "বিক্রয় চালান খুঁজে পাওয়া যায়নি");
+    }
+    const preInvoice = preInvoiceSnap.data() as StoredSaleInvoice;
+
+    const [linkedLedgersSnap, staffInvSnap, staffColSnap, staffHandSnap] =
+      await Promise.all([
+        getDocs(
+          query(collection(db, "ledger"), where("refId", "==", targetInvoiceId)),
+        ),
+        getDocs(
+          query(
+            collection(db, "invoices"),
+            where("staffId", "==", preInvoice.staffId),
+          ),
+        ),
+        getDocs(
+          query(
+            collection(db, "collections"),
+            where("staffId", "==", preInvoice.staffId),
+          ),
+        ),
+        getDocs(
+          query(
+            collection(db, "handovers"),
+            where("staffId", "==", preInvoice.staffId),
+          ),
+        ),
+      ]);
+
+    const linkedSaleLedgerIds = linkedLedgersSnap.docs
+      .filter((d) => (d.data() as CashLedgerEntry).kind === "sale")
+      .map((d) => d.id);
+
+    const candidateProductIds = Array.from(
+      new Set(preInvoice.items.map((item) => item.productId).filter(Boolean)),
+    );
+
+    try {
+      const cancelledInvoice = await runTransaction(db, async (tx) => {
+        // 1. All reads before writes
+        const invoiceRef = doc(db, "invoices", targetInvoiceId);
+        const invoiceSnap = await tx.get(invoiceRef);
+        if (!invoiceSnap.exists()) {
+          throw new StoreError(404, "বিক্রয় চালান খুঁজে পাওয়া যায়নি");
+        }
+        const oldInvoice = invoiceSnap.data() as StoredSaleInvoice;
+
+        const ownerSnap = await tx.get(doc(db, "users", oldInvoice.staffId));
+        const ownerRecord = ownerSnap.exists()
+          ? (ownerSnap.data() as StoredUserRecord)
+          : null;
+        const ownerRole: UserRole = ownerRecord?.role ?? "admin";
+
+        const oldCustomerSnap =
+          oldInvoice.customerId && oldInvoice.customerId !== "walk-in"
+            ? await tx.get(doc(db, "customers", oldInvoice.customerId))
+            : null;
+        const oldCustomer = oldCustomerSnap?.exists()
+          ? (oldCustomerSnap.data() as Customer)
+          : null;
+
+        const productIds = Array.from(
+          new Set([
+            ...candidateProductIds,
+            ...oldInvoice.items.map((i) => i.productId).filter(Boolean),
+          ]),
+        );
+        const productsById = new Map<string, CorrectionProductSnapshot>();
+        for (const pid of productIds) {
+          const pSnap = await tx.get(doc(db, "products", pid));
+          if (pSnap.exists()) {
+            productsById.set(pid, pSnap.data() as StoredProduct);
+          }
+        }
+
+        const activeSaleLedgerRefs: Array<ReturnType<typeof doc>> = [];
+        for (const ledId of linkedSaleLedgerIds) {
+          const ledRef = doc(db, "ledger", ledId);
+          const ledSnap = await tx.get(ledRef);
+          if (ledSnap.exists()) {
+            activeSaleLedgerRefs.push(ledRef);
+          }
+        }
+
+        const staffCashRef =
+          ownerRole === "staff"
+            ? doc(db, "staffCash", oldInvoice.staffId)
+            : null;
+        const staffCashSnap = staffCashRef ? await tx.get(staffCashRef) : null;
+
+        let currentStaffCashBalance = 0;
+        let currentStaffTotalHandedOver = 0;
+        if (ownerRole === "staff") {
+          if (staffCashSnap?.exists()) {
+            const state = staffCashSnap.data() as StaffCashState;
+            currentStaffCashBalance = round2(Number(state.cashBalance ?? 0));
+            currentStaffTotalHandedOver = round2(
+              Number(state.totalHandedOver ?? 0),
+            );
+          } else {
+            const saleCash = staffInvSnap.docs.reduce((s, d) => {
+              const inv = d.data() as StoredSaleInvoice;
+              if (inv.status === "cancelled") return s;
+              return s + Number(inv.initialPaid ?? 0);
+            }, 0);
+            const colCash = staffColSnap.docs.reduce(
+              (s, d) => s + Number((d.data() as DueCollection).amount ?? 0),
+              0,
+            );
+            const handed = staffHandSnap.docs.reduce(
+              (s, d) => s + Number((d.data() as StaffHandover).amount ?? 0),
+              0,
+            );
+            currentStaffTotalHandedOver = round2(handed);
+            currentStaffCashBalance = round2(
+              Math.max(0, saleCash + colCash - handed),
+            );
+          }
+        }
+
+        // 2. Build deterministic cancellation reversal plan
+        let plan;
+        try {
+          plan = buildSaleCancellationPlan({
+            oldInvoice,
+            reason: body?.reason,
+            adminUser: { id: user.id, name: user.name },
+            productsById,
+            oldCustomer,
+            ownerRole,
+            hasExistingSaleLedger: activeSaleLedgerRefs.length > 0,
+            currentStaffCashBalance,
+          });
+        } catch (err) {
+          if (err instanceof InvoiceCorrectionError) {
+            throw new StoreError(err.status, err.message);
+          }
+          throw err;
+        }
+
+        // 3. Apply atomic writes
+        for (const op of plan.stockUpdates) {
+          tx.update(doc(db, "products", op.productId), {
+            stock: op.nextStock,
+          });
+        }
+
+        for (const op of plan.customerDueUpdates) {
+          tx.update(doc(db, "customers", op.customerId), {
+            due: op.nextDue,
+          });
+        }
+
+        tx.set(invoiceRef, plan.cancelledInvoice);
+
+        if (plan.deleteSaleLedger) {
+          for (const ledRef of activeSaleLedgerRefs) {
+            tx.delete(ledRef);
+          }
+        }
+
+        if (plan.staffCashAction.type === "update" && staffCashRef) {
+          const nextCashState: StaffCashState = {
+            staffId: oldInvoice.staffId,
+            cashBalance: plan.staffCashAction.nextCashBalance,
+            totalHandedOver: currentStaffTotalHandedOver,
+            updatedAt: new Date().toISOString(),
+          };
+          tx.set(staffCashRef, nextCashState);
+        }
+
+        return plan.cancelledInvoice;
+      });
+
+      const bootstrap = await this.bootstrap(userId);
+      return {
+        invoice: sanitizeInvoiceForRole(cancelledInvoice, user.role),
+        bootstrap,
+      };
+    } catch (error) {
+      wrapFirestoreFailure(error);
+    }
+  },
+
   async createCollection(
     userId: string | null,
     body: {
       customerId: string;
+      date?: string;
       amount: number;
       invoiceId?: string;
       note?: string;
@@ -1056,7 +1552,12 @@ export const firestoreStore = {
 
     const openInvoiceIds = custInvoicesSnap.docs
       .map((d) => d.data() as StoredSaleInvoice)
-      .filter((inv) => inv.customerId === customerId && inv.due > 0)
+      .filter(
+        (inv) =>
+          inv.customerId === customerId &&
+          inv.due > 0 &&
+          inv.status !== "cancelled",
+      )
       .sort((a, b) => Date.parse(a.date) - Date.parse(b.date))
       .map((inv) => inv.id);
 
@@ -1114,7 +1615,13 @@ export const firestoreStore = {
 
         for (const target of orderedTargets) {
           if (remaining <= 0) break;
-          if (target.customerId !== customerId || target.due <= 0) continue;
+          if (
+            target.customerId !== customerId ||
+            target.due <= 0 ||
+            target.status === "cancelled"
+          ) {
+            continue;
+          }
           const apply = round2(Math.min(remaining, target.due));
           const nextPaid = round2(target.paid + apply);
           const nextDue = round2(target.total - nextPaid);
@@ -1133,11 +1640,12 @@ export const firestoreStore = {
         }
 
         const nowIso = new Date().toISOString();
+        const entryDateIso = resolveBusinessDateIso(body.date);
         const colId = makeId("col");
         const collectionDoc: DueCollection = {
           id: colId,
           receiptNo: nextSeqNumber("COL", existingReceiptNos),
-          date: nowIso,
+          date: entryDateIso,
           customerId: customer.id,
           customerName: customer.name,
           customerMobile: customer.mobile,
@@ -1156,7 +1664,7 @@ export const firestoreStore = {
           const ledId = makeId("led");
           const ledgerEntry: CashLedgerEntry = {
             id: ledId,
-            date: nowIso,
+            date: entryDateIso,
             party: customer.name,
             amount,
             direction: "in",
@@ -1215,10 +1723,11 @@ export const firestoreStore = {
       getDocs(query(collection(db, "handovers"), where("staffId", "==", staffId))),
     ]);
 
-    const computedSaleCash = staffInvSnap.docs.reduce(
-      (sum, d) => sum + Number((d.data() as StoredSaleInvoice).initialPaid || 0),
-      0,
-    );
+    const computedSaleCash = staffInvSnap.docs.reduce((sum, d) => {
+      const inv = d.data() as StoredSaleInvoice;
+      if (inv.status === "cancelled") return sum;
+      return sum + Number(inv.initialPaid || 0);
+    }, 0);
     const computedColCash = staffColSnap.docs.reduce(
       (sum, d) => sum + Number((d.data() as DueCollection).amount || 0),
       0,
@@ -1714,6 +2223,7 @@ export const firestoreStore = {
     userId: string | null,
     body: {
       supplierId: string;
+      date?: string;
       items: Array<{ productId: string; qty: number; rate?: number }>;
       discount?: number;
       paid: number;
@@ -1851,10 +2361,10 @@ export const firestoreStore = {
           });
         }
 
-        const nowIso = new Date().toISOString();
+        const entryDateIso = resolveBusinessDateIso(body.date);
         tx.update(supRef, {
           due: round2(supplier.due + due),
-          lastTxn: formatDateBn(nowIso),
+          lastTxn: formatDateBn(entryDateIso),
         });
 
         const prefix = `PUR-${meta.settings?.invoicePrefix || "ABS"}`;
@@ -1862,7 +2372,7 @@ export const firestoreStore = {
         const purchase: PurchaseInvoice = {
           id: purId,
           number: nextSeqNumber(prefix, existingPurNumbers),
-          date: nowIso,
+          date: entryDateIso,
           supplierId: supplier.id,
           supplierName: supplier.name,
           supplierMobile: supplier.mobile,
@@ -1883,7 +2393,7 @@ export const firestoreStore = {
           const ledId = makeId("led");
           const ledgerEntry: CashLedgerEntry = {
             id: ledId,
-            date: nowIso,
+            date: entryDateIso,
             party: supplier.name,
             amount: paid,
             direction: "out",
@@ -2003,7 +2513,7 @@ export const firestoreStore = {
   async paySupplier(
     userId: string | null,
     supplierId: string,
-    body: { amount: number; note?: string },
+    body: { amount: number; date?: string; note?: string },
   ): Promise<{ bootstrap: BootstrapPayload }> {
     const user = await getCurrentUserOrThrow(userId);
     requireAdmin(user);
@@ -2031,16 +2541,16 @@ export const firestoreStore = {
           );
         }
 
-        const nowIso = new Date().toISOString();
+        const entryDateIso = resolveBusinessDateIso(body.date);
         tx.update(supRef, {
           due: round2(supplier.due - amount),
-          lastTxn: formatDateBn(nowIso),
+          lastTxn: formatDateBn(entryDateIso),
         });
 
         const ledId = makeId("led");
         const ledgerEntry: CashLedgerEntry = {
           id: ledId,
-          date: nowIso,
+          date: entryDateIso,
           party: supplier.name,
           amount,
           direction: "out",
@@ -2068,6 +2578,7 @@ export const firestoreStore = {
       amount: number;
       direction: "in" | "out";
       kind: "expense" | "adjustment";
+      date?: string;
       note?: string;
     },
   ): Promise<{ bootstrap: BootstrapPayload }> {
@@ -2095,7 +2606,7 @@ export const firestoreStore = {
     const id = makeId("led");
     const entry: CashLedgerEntry = {
       id,
-      date: new Date().toISOString(),
+      date: resolveBusinessDateIso(body.date),
       party,
       amount: round2(amountInput),
       direction,

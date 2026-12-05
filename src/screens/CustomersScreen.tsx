@@ -22,6 +22,9 @@ import { navigate } from "../lib/router";
 import type { Customer, InvoiceStatus } from "../types";
 
 function invoiceBadge(status: InvoiceStatus) {
+  if (status === "cancelled") {
+    return { label: "বাতিল", cls: "dm-badge dm-badge-slate" };
+  }
   if (status === "paid") {
     return { label: "পরিশোধিত", cls: "dm-badge dm-badge-emerald" };
   }
